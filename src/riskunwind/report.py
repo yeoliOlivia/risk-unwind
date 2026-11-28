@@ -33,7 +33,9 @@ OTHER = [
 def format_to_report(col: str, x: float) -> str:
     if pd.isna(x):
         return "n/a"
-    return f"{x:.2f}d" if col == "days_to_liquidate" else f"{x:.1%}"
+    if col == "days_to_liquidate":
+        return "no trade" if x == float("inf") else f"{x:.2f}d"
+    return f"{x:.1%}"
 
 def runs(over: pd.Series) -> list[pd.DatetimeIndex]:
     """Finds stretches of consecutive True days"""

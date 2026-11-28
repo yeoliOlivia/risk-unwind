@@ -6,7 +6,7 @@ Daily risk metrics from DailyState
 Assumptions:
 - VaR, shortfall, volatility: historical, today's weights on past returns
 - Missing returns count as 0
-- Liquidity: can trade `participation` of ADV per day
+- Liquidity: can trade `participation` of ADV per day; inf on days with no price
 - Cash buffer: longs only (selling shorts uses cash)
 """
 
@@ -48,7 +48,9 @@ def days_to_liquidate(portfolio: Portfolio, state: DailyState, market: MarketDat
     """Days to close each position trading `participation` of ADV per day"""
     shares = portfolio.positions.set_index("permno")["shares"].abs()
     adv = market.adv(params.adv_window).loc[state.nav.index, shares.index]
-    return shares / (params.participation * adv)
+    dtl = shares / (params.participation * adv)
+    # no price that day (delisted / halted): cannot trade at all
+    return dtl.mask(market.stale.loc[state.nav.index, shares.index], np.inf)
 
 def cash_buffer(state: DailyState, market: MarketData, params: Params = Params()) -> pd.Series:
     """Long value sellable within 1 day, as a fraction of NAV"""

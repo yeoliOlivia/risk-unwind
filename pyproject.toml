@@ -11,6 +11,7 @@ dependencies = ["numpy", "pandas", "matplotlib", "wrds"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+wrds = ["wrds"]  # already a core dependency; kept so `.[dev,wrds]` installs without a warning
 
 [tool.setuptools.packages.find]
 where = ["src"]

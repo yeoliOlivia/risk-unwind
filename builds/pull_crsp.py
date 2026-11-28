@@ -1,8 +1,9 @@
 """
 Takes CRSP data from WRDS and puts it into data/raw/
 
-To run:
+To run (prompts for your WRDS login):
     python builds/pull_crsp.py --tag 2020q1 --start 2020-01-02 --end 2020-03-31
+    python builds/pull_crsp.py --tag gfc --start 2006-01-03 --end 2009-12-31
 """
 import argparse
 from datetime import date
@@ -24,11 +25,13 @@ def main() -> None:
     ap.add_argument("--stockcount", 
                     type=int, 
                     default=100, help="largest N stocks by market cap at --start")
+    ap.add_argument("--table", choices=["auto", "dsf_v2", "dsf"], default="auto",
+                    help="CRSP daily table (auto prefers dsf_v2)")
     a = ap.parse_args()
 
     db = crsp_data.connect()
     try:
-        panel, table = crsp_data.pull(db, a.start, a.end, a.stockcount)
+        panel, table = crsp_data.pull(db, a.start, a.end, a.stockcount, a.table)
     finally:
         db.close()
 

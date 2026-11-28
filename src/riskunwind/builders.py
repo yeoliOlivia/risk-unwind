@@ -55,7 +55,8 @@ def eligible(market: MarketData, entry: pd.Timestamp, top_n: int = 300,
         "vol": vol,
         "sector": market.sector.reindex(price.index),
     })
-    keep = (pool["price"] >= min_price) & pool["dollar_adv"].notna() & pool["vol"].notna()
+    keep = ((pool["price"] >= min_price) & (pool["dollar_adv"] > 0) & pool["vol"].notna()
+            & market.traded.loc[entry].reindex(pool.index, fill_value=False))
     return pool[keep].nlargest(top_n, "dollar_adv")
 
 def pick_in_order(order, pool: pd.DataFrame, n: int, exclude_sectors=()) -> list[int]:

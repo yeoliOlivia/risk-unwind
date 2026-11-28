@@ -11,15 +11,21 @@ from riskunwind.state import daily_state
 
 # Test bank
 # Decision of what type of tests to create and help with generating test scenarios were done in conjunction/consultation with Claude.
-def tiny_market(prices_a, prices_b):
+def tiny_market(prices_a, prices_b, rets_a=None, factor_a=None):
     # A = Banks (6022)
     # B = Software (7372)
+    # ret defaults to the price change, so nothing looks like a split
     dates = pd.bdate_range("2020-02-03", periods=len(prices_a))
     rows = []
-    for permno, ticker, sic, prices in [(1, "A", 6022, prices_a), (2, "B", 7372, prices_b)]:
-        for day, price in zip(dates, prices):
-            rows.append({"date": day, "permno": permno, "ticker": ticker, "siccd": sic, "price": price,
-                         "ret": 0.0, "volume": 1000.0, "shares_out": 1000})
+    for permno, ticker, sic, prices, rets in [(1, "A", 6022, prices_a, rets_a), (2, "B", 7372, prices_b, None)]:
+        if rets is None:
+            rets = pd.Series(prices, dtype=float).pct_change(fill_method=None).tolist()
+        for i, (day, price, ret) in enumerate(zip(dates, prices, rets)):
+            row = {"date": day, "permno": permno, "ticker": ticker, "siccd": sic, "price": price,
+                   "ret": ret, "volume": 1000.0, "shares_out": 1000}
+            if factor_a is not None:
+                row["cfacpr"] = row["cfacshr"] = factor_a[i] if permno == 1 else 1.0
+            rows.append(row)
     return MarketData(pd.DataFrame(rows))
 
 def tiny_book(entry="2020-02-03"):
@@ -70,10 +76,44 @@ def test_nav_change_is_position_pnl(baseline, market):
     pnl = state.values.diff().sum(axis=1).iloc[1:]
     pd.testing.assert_series_equal(state.nav.diff().iloc[1:], pnl)
 
-def test_missing_price_raises():
-    market = tiny_market([10.0, float("nan")], [20.0, 30.0])
-    with pytest.raises(ValueError, match="missing prices"):
+def test_no_price_at_entry_raises():
+    market = tiny_market([float("nan"), 10.0], [20.0, 30.0])
+    with pytest.raises(ValueError, match="no price at entry"):
         daily_state(tiny_book(), market)
+
+def test_delisted_stock_held_at_last_price():
+    # A stops trading after day 2 (think Lehman): held at $12, warned, volume 0
+    market = tiny_market([10.0, 12.0, float("nan"), float("nan")], [20.0, 20.0, 20.0, 20.0])
+    with pytest.warns(UserWarning, match="A \\(last trade 2020-02-04\\)"):
+        state = daily_state(tiny_book(), market)
+    assert state.values[1].tolist() == [1000.0, 1200.0, 1200.0, 1200.0]
+    assert market.stale[1].tolist() == [False, False, True, True]
+    assert market.volume[1].tolist()[2:] == [0.0, 0.0]
+    assert list(market.delisted.index) == [1]
+
+def test_zero_price_counts_as_missing():
+    market = tiny_market([10.0, 0.0, 11.0], [20.0, 20.0, 20.0])
+    assert market.prices[1].tolist() == [10.0, 10.0, 11.0]
+    assert market.stale[1].tolist() == [False, True, False]
+
+def test_split_with_crsp_factor_is_not_a_loss():
+    # 2-for-1 split on day 2: price 10 -> 5.2, true return +4%; CRSP factor 2 -> 1
+    market = tiny_market([10.0, 5.2], [20.0, 20.0], rets_a=[None, 0.04], factor_a=[2.0, 1.0])
+    state = daily_state(tiny_book(), market)
+    assert market.split_source == "crsp"
+    assert state.values[1].tolist() == pytest.approx([1000.0, 1040.0])
+    assert market.volume[1].tolist() == [1000.0, 500.0]  # volume on the entry share basis
+
+def test_split_inferred_from_ret_without_factor():
+    market = tiny_market([10.0, 5.2, 5.0], [20.0, 20.0, 20.0], rets_a=[None, 0.04, -0.2 / 5.2])
+    state = daily_state(tiny_book(), market)
+    assert market.split_source == "inferred"
+    assert state.values[1].tolist() == pytest.approx([1000.0, 1040.0, 1000.0])
+
+def test_big_move_matching_ret_is_not_a_split():
+    market = tiny_market([10.0, 5.0], [20.0, 20.0])  # ret = -50%, a real crash
+    state = daily_state(tiny_book(), market)
+    assert state.values[1].tolist() == [1000.0, 500.0]
 
 def test_mixed_entry_dates_raise():
     market = tiny_market([10.0, 12.0], [20.0, 30.0])

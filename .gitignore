@@ -237,3 +237,6 @@ data/reports/
 *.synctex.gz
 
 .DS_Store
+
+# books carry CRSP entry prices (licensed)
+data/portfolios/*.csv

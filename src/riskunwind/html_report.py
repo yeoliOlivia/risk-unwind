@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import io
 import matplotlib.dates as mdates
+import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, PercentFormatter
@@ -76,9 +77,11 @@ def limits_chart(m: pd.DataFrame, limits: Limits) -> str:
         for days in runs(s > limit):
             half = pd.Timedelta(hours=12)
             ax.axvspan(days[0] - half, days[-1] + half, color=RED, alpha=0.08, lw=0)
-        ax.plot(s.index, s, color=LINE, lw=1.1)
+        # delisted names have infinite days to liquidate: draw them at the top edge
+        top = max(s[np.isfinite(s)].max(), limit) * 1.18 if np.isfinite(s).any() else limit * 1.18
+        ax.plot(s.index, s.clip(upper=top), color=LINE, lw=1.1)
         ax.axhline(limit, color=RED, lw=0.9)
-        ax.set_ylim(0, max(s.max(), limit) * 1.18)
+        ax.set_ylim(0, top)
         ax.set_xlim(m.index[0], m.index[-1])
         ax.set_title(title(label), loc="left", fontsize=10, color=INK, fontweight="bold", pad=6)
         days_fmt = FuncFormatter(lambda v, _: f"{v:.0f}d")

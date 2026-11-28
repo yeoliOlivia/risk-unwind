@@ -5,9 +5,11 @@ Creates the state of a portfolio
 
 Assumptions:
 - Same as Portfolio: fixed shares, flat cash
-- Raw prices 
+- Split-adjusted prices from MarketData; shares are on the entry-day basis
+- Stale / delisted stocks are held at their last price (warned, not an error)
 """
 from __future__ import annotations
+import warnings
 from dataclasses import dataclass
 import pandas as pd
 from riskunwind.market import MarketData
@@ -27,9 +29,16 @@ def daily_state(portfolio: Portfolio, market: MarketData) -> DailyState:
         raise ValueError(f"{portfolio.name} has {len(entry_dates)} entry dates, expected 1")
 
     prices = market.prices.loc[entry_dates[0]:, pos.index]
+    # MarketData fills gaps, so NaN here means no price on or before entry
     missing = prices.columns[prices.isna().any()].tolist()
     if missing:
-        raise ValueError(f"{portfolio.name} holds stocks with missing prices: {missing}")
+        raise ValueError(f"{portfolio.name} holds stocks with no price at entry: {missing}")
+
+    gone = market.delisted.reindex(pos.index).dropna()
+    gone = gone[gone >= prices.index[0]]
+    if not gone.empty:
+        names = ", ".join(f"{market.ticker.get(p, p)} (last trade {d.date()})" for p, d in gone.items())
+        warnings.warn(f"{portfolio.name}: held at last price after they stop trading: {names}")
 
     # compute daily metrics
     values = prices * pos["shares"]

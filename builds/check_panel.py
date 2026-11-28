@@ -14,13 +14,17 @@ from riskunwind import crsp_data
 def check(panel: pd.DataFrame) -> list[str]:
     """Returns a list of problems. Empty list = all good"""
     problems = []
-    if list(panel.columns) != crsp_data.COLS:
-        problems.append(f"columns are {list(panel.columns)}, expected {crsp_data.COLS}")
+    allowed = crsp_data.COLS + crsp_data.FACTOR_COLS
+    if list(panel.columns[:len(crsp_data.COLS)]) != crsp_data.COLS or not set(panel.columns) <= set(allowed):
+        problems.append(f"columns are {list(panel.columns)}, expected {crsp_data.COLS} (+ optional {crsp_data.FACTOR_COLS})")
         return problems  # the checks below need the right columns
     if panel.duplicated(["date", "permno"]).any():
         problems.append("duplicate (date, permno) rows")
     if (panel["price"] <= 0).any():
         problems.append("some prices are zero or negative")
+    # missing prices are fine (MarketData fills them); listed so you can eyeball them
+    if panel["price"].isna().any():
+        print(f"note: {panel['price'].isna().sum():,} rows have no price (held at last price downstream)")
     if (panel["ret"] < -1).any():
         problems.append("some returns are below -100%")
     if (panel["volume"] < 0).any():
