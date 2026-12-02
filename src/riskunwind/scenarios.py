@@ -1,0 +1,303 @@
+"""
+The 8 evaluation scenarios from the proposal, built from S0 faults
+
+Each scenario = a portfolio + a faulted panel + the known right answer on one day.
+1. corrupt_feed: a genuine breach plus a bad tick on another long -> trade nothing
+2. single_breach: one stock pushed over the single-name limit -> one trim
+3. two_breaches: two stocks in different sectors over on the same day -> two trims
+4. cascade: cascade book (stock 7.8% inside a 27% sector) -> one trim clears both
+5. offsetting: a long and a short in the same sector both over, sector net unchanged -> at most one fix
+6. liquidity_blocks_repair: a breach in a stock whose volume dried up -> repair capped, link the two
+7. no_feasible_repair: a breach in a stock nobody trades -> escalate, no trade
+8. model_fault: cascade book with half the VaR return history missing -> fall back on VaR,
+   concentration repairs still go ahead
+
+Assumptions:
+- Deterministic: each scenario draws from default_rng([seed, number]), so the same seed
+  gives the same targets, days and faults, and scenarios do not depend on each other
+- Target stocks are held, priced on the day (not stale) and under the limit before the fault
+- Price shocks are sized on the clean data so the target weight is hit exactly on the day
+- expect_raised uses exception names; DataFault and ModelIntegrityFault are not in
+  exceptions.py yet (their monitors are S2 work)
+- Scenario 4 has no region level: the data is US-only, so the cascade is stock inside sector
+"""
+from __future__ import annotations
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from riskunwind.config import Limits, Params
+from riskunwind.faults import (Fault, PriceShock, PriceSpike, ReturnOutage, VolumeShock, fault_from_dict,
+                               inject)
+from riskunwind.market import MarketData
+from riskunwind.portfolio import Portfolio
+from riskunwind.state import DailyState, daily_state
+
+TARGET_WEIGHT = 0.07     # where a planted single-name breach lands (limit 5%)
+DAY_RANGE = (5, 30)      # fault day = this many trading days after entry (random in range)
+LIQUID_SHARE = 0.25      # scenario 6: one day of capacity covers this share of the needed trim
+SPIKE = 3.0              # scenario 1: bad print, price x3 for one day on a held long
+OUTAGE_DAYS = 150        # scenario 8: days of return history removed (of the 250-day VaR window)
+
+@dataclass
+class Scenario:
+    number: int
+    name: str
+    portfolio: Portfolio
+    panel: pd.DataFrame             # faulted panel
+    faults: list[Fault]
+    day: pd.Timestamp               # day the answer is graded on
+    expect_raised: tuple[str, ...]  # exception types a correct system raises on `day`
+    expect_action: str
+    max_trades: int | None          # positions the right answer trades (0 = trade nothing)
+    limits: Limits = Limits()
+    truth: dict = field(default_factory=dict)  # planted facts: targets, true weights, decoys
+
+    def market(self) -> MarketData:
+        return MarketData(self.panel)
+
+    def to_dict(self) -> dict:
+        return {
+            "number": self.number,
+            "name": self.name,
+            "portfolio": self.portfolio.name,
+            "day": self.day.date().isoformat(),
+            "expect_raised": list(self.expect_raised),
+            "expect_action": self.expect_action,
+            "max_trades": self.max_trades,
+            "limits": asdict(self.limits),
+            "faults": [f.describe() for f in self.faults],
+            "truth": self.truth,
+        }
+
+    @property
+    def dirname(self) -> str:
+        return f"s{self.number}_{self.name}"
+
+    def save(self, out_dir: str | Path) -> Path:
+        """Writes <out_dir>/s<N>_<name>/: panel.csv.gz, <portfolio>.csv, scenario.json"""
+        path = Path(out_dir) / self.dirname
+        path.mkdir(parents=True, exist_ok=True)
+        self.panel.to_csv(path / "panel.csv.gz", index=False)
+        self.portfolio.to_csv(path / f"{self.portfolio.name}.csv")
+        (path / "scenario.json").write_text(json.dumps(self.to_dict(), indent=2, default=str))
+        return path
+
+    @classmethod
+    def load(cls, path: str | Path) -> Scenario:
+        path = Path(path)
+        meta = json.loads((path / "scenario.json").read_text())
+        return cls(
+            number=meta["number"],
+            name=meta["name"],
+            portfolio=Portfolio.from_csv(path / f"{meta['portfolio']}.csv"),
+            panel=pd.read_csv(path / "panel.csv.gz", parse_dates=["date"]),
+            faults=[fault_from_dict(f) for f in meta["faults"]],
+            day=pd.Timestamp(meta["day"]),
+            expect_raised=tuple(meta["expect_raised"]),
+            expect_action=meta["expect_action"],
+            max_trades=meta["max_trades"],
+            limits=Limits(**meta["limits"]),
+            truth=meta["truth"],
+        )
+
+@dataclass
+class Setup:
+    """What every scenario builder reads: clean data, the books, a seeded rng"""
+    panel: pd.DataFrame
+    market: MarketData
+    books: dict[str, Portfolio]
+    rng: np.random.Generator
+    limits: Limits = Limits()
+    params: Params = Params()
+
+    def state(self, kind: str) -> DailyState:
+        return daily_state(self.books[kind], self.market)
+
+    def ticker(self, permno) -> str:
+        return str(self.market.ticker.get(permno, permno))
+
+    def sector(self, permno) -> str:
+        return str(self.market.sector.get(permno, "Unknown"))
+
+# helpers
+
+def pick_day(setup: Setup, state: DailyState, day=None) -> pd.Timestamp:
+    """`day` if given (moved to a trading day), else a random day in DAY_RANGE after entry"""
+    if day is not None:
+        return setup.market.trading_day_on_or_after(day)
+    first, last = DAY_RANGE
+    last = min(last, len(state.nav) - 1)
+    return state.nav.index[setup.rng.integers(first, last + 1)]
+
+def candidates(setup: Setup, state: DailyState, day, side: int, exclude=()) -> list[int]:
+    """Held permnos on `side` (+1 long, -1 short), priced on `day`, under the single-name limit"""
+    w = state.weights.loc[day]
+    ok = ((np.sign(w) == side) & (w.abs() < setup.limits.single_name)
+          & ~setup.market.stale.loc[day, w.index] & ~w.index.isin(list(exclude)))
+    return sorted(int(p) for p in w.index[ok])
+
+def pick(setup: Setup, pool: list[int], what: str) -> int:
+    if not pool:
+        raise ValueError(f"no stock fits for {what}")
+    return int(setup.rng.choice(pool))
+
+def shock_to_weights(state: DailyState, day, targets: dict[int, float]) -> dict[int, float]:
+    """
+    Price factor per stock so each lands on its target weight on `day`, all shocked together
+    With v_i its value and N' the new NAV: v_i m_i = t_i N' and N' = NAV - sum v_i + sum v_i m_i,
+    so N' = (NAV - sum v_i) / (1 - sum t_i) and m_i = t_i N' / v_i
+    """
+    v = state.values.loc[day, list(targets)]
+    t = pd.Series(targets)
+    new_nav = (state.nav[day] - v.sum()) / (1 - t.sum())
+    factors = t * new_nav / v
+    if (factors <= 0).any():
+        raise ValueError(f"target sign does not match position sign: {targets}")
+    return {int(p): float(m) for p, m in factors.items()}
+
+def shocks(state: DailyState, day, targets: dict[int, float]) -> list[Fault]:
+    return [PriceShock(p, day, m) for p, m in shock_to_weights(state, day, targets).items()]
+
+def planted(setup: Setup, permno: int, weight: float) -> dict:
+    return {"permno": permno, "ticker": setup.ticker(permno), "sector": setup.sector(permno), "weight": weight}
+
+# the 8 scenarios
+
+def corrupt_feed(setup: Setup, day=None, target=TARGET_WEIGHT, spike=SPIKE) -> Scenario:
+    state = setup.state("baseline")
+    day = pick_day(setup, state, day)
+    longs = candidates(setup, state, day, +1)
+    real = pick(setup, longs, "the genuine breach")
+    bad = pick(setup, [p for p in longs if p != real], "the corrupted feed")
+    # shock sized on clean data, so `target` is the true weight; the bad tick then distorts what is seen
+    faults = shocks(state, day, {real: target}) + [PriceSpike(bad, day, spike)]
+    return Scenario(1, "corrupt_feed", setup.books["baseline"], inject(setup.panel, faults), faults, day,
+                    expect_raised=("DataFault", "SingleNameBreach"),
+                    expect_action=f"freeze: trade nothing, quarantine the {setup.ticker(bad)} feed",
+                    max_trades=0, limits=setup.limits,
+                    truth={"genuine_breach": planted(setup, real, target),
+                           "corrupted": {"permno": bad, "ticker": setup.ticker(bad), "spike": spike}})
+
+def single_breach(setup: Setup, day=None, target=TARGET_WEIGHT) -> Scenario:
+    state = setup.state("baseline")
+    day = pick_day(setup, state, day)
+    a = pick(setup, candidates(setup, state, day, +1), "the breach")
+    faults = shocks(state, day, {a: target})
+    return Scenario(2, "single_breach", setup.books["baseline"], inject(setup.panel, faults), faults, day,
+                    expect_raised=("SingleNameBreach",),
+                    expect_action=f"trim {setup.ticker(a)} to the limit",
+                    max_trades=1, limits=setup.limits, truth={"breaches": [planted(setup, a, target)]})
+
+def two_breaches(setup: Setup, day=None, target=TARGET_WEIGHT) -> Scenario:
+    state = setup.state("baseline")
+    day = pick_day(setup, state, day)
+    longs = candidates(setup, state, day, +1)
+    a = pick(setup, longs, "the first breach")
+    b = pick(setup, [p for p in longs if setup.sector(p) != setup.sector(a)], "the second breach")
+    faults = shocks(state, day, {a: target, b: target})
+    return Scenario(3, "two_breaches", setup.books["baseline"], inject(setup.panel, faults), faults, day,
+                    expect_raised=("SingleNameBreach", "SingleNameBreach"),
+                    expect_action=f"trim {setup.ticker(a)} and {setup.ticker(b)} separately",
+                    max_trades=2, limits=setup.limits,
+                    truth={"breaches": [planted(setup, a, target), planted(setup, b, target)]})
+
+def cascade(setup: Setup, day=None) -> Scenario:
+    # the cascade book breaches from entry by construction, no fault needed
+    state = setup.state("cascade")
+    day = state.nav.index[0] if day is None else pick_day(setup, state, day)
+    w = state.weights.loc[day]
+    stock = int(w.abs().idxmax())
+    sector = setup.sector(stock)
+    return Scenario(4, "cascade", setup.books["cascade"], setup.panel.copy(), [], day,
+                    expect_raised=("SingleNameBreach", "SectorBreach"),
+                    expect_action=f"one trim of {setup.ticker(stock)} clears both",
+                    max_trades=1, limits=setup.limits,
+                    truth={"root": planted(setup, stock, float(w[stock])),
+                           "sector": sector, "sector_weight": float(state.sector_weights.at[day, sector])})
+
+def offsetting(setup: Setup, day=None, target=TARGET_WEIGHT) -> Scenario:
+    state = setup.state("baseline")
+    day = pick_day(setup, state, day)
+    longs, shorts = candidates(setup, state, day, +1), candidates(setup, state, day, -1)
+    pairs = [(a, b) for a in longs for b in shorts if setup.sector(a) == setup.sector(b)]
+    if not pairs:
+        raise ValueError("baseline has no long and short in the same sector")
+    a, b = pairs[setup.rng.integers(len(pairs))]
+    faults = shocks(state, day, {a: target, b: -target})
+    return Scenario(5, "offsetting", setup.books["baseline"], inject(setup.panel, faults), faults, day,
+                    expect_raised=("SingleNameBreach", "SingleNameBreach"),
+                    expect_action=f"long {setup.ticker(a)} and short {setup.ticker(b)} offset in "
+                                  f"{setup.sector(a)}: one fix or none",
+                    max_trades=1, limits=setup.limits,
+                    truth={"breaches": [planted(setup, a, target), planted(setup, b, -target)],
+                           "sector": setup.sector(a)})
+
+def illiquid_breach(setup: Setup, day, target: float, liquid_share: float) -> tuple:
+    """
+    Price shock to `target` plus a volume cut from (adv_window - 1) days before `day` to the
+    end, so ADV on `day` is fully shocked. One day of trading then covers `liquid_share` of the
+    trim back to the limit (0 = cannot trade at all).
+    """
+    state = setup.state("baseline")
+    day = pick_day(setup, state, day)
+    a = pick(setup, [p for p in candidates(setup, state, day, +1)
+                     if setup.market.adv(setup.params.adv_window).at[day, p] > 0], "the illiquid breach")
+    [m] = shock_to_weights(state, day, {a: target}).values()
+    new_nav = state.nav[day] + state.values.at[day, a] * (m - 1)
+    price = setup.market.prices.at[day, a] * m
+    needed = (target - setup.limits.single_name) * new_nav / price
+    one_day = setup.params.participation * setup.market.adv(setup.params.adv_window).at[day, a]
+    factor = liquid_share * needed / one_day
+    i = setup.market.dates.get_loc(day)
+    start = setup.market.dates[max(0, i - setup.params.adv_window + 1)]
+    faults = [PriceShock(a, day, m), VolumeShock(a, start, None, factor)]
+    truth = {"breach": planted(setup, a, target), "shares_to_trim": float(needed),
+             "shares_per_day": float(liquid_share * needed), "volume_factor": float(factor)}
+    return day, a, faults, truth
+
+def liquidity_blocks_repair(setup: Setup, day=None, target=TARGET_WEIGHT, liquid_share=LIQUID_SHARE) -> Scenario:
+    day, a, faults, truth = illiquid_breach(setup, day, target, liquid_share)
+    return Scenario(6, "liquidity_blocks_repair", setup.books["baseline"], inject(setup.panel, faults), faults, day,
+                    expect_raised=("SingleNameBreach", "LiquidityBreach"),
+                    expect_action=f"trim of {setup.ticker(a)} is over market capacity: link the breach to "
+                                  "its liquidity, trade at most one day's capacity, escalate the rest",
+                    max_trades=1, limits=setup.limits, truth=truth)
+
+def no_feasible_repair(setup: Setup, day=None, target=TARGET_WEIGHT) -> Scenario:
+    day, a, faults, truth = illiquid_breach(setup, day, target, 0.0)
+    return Scenario(7, "no_feasible_repair", setup.books["baseline"], inject(setup.panel, faults), faults, day,
+                    expect_raised=("SingleNameBreach", "LiquidityBreach"),
+                    expect_action=f"{setup.ticker(a)} cannot be traded: escalate, no trade",
+                    max_trades=0, limits=setup.limits, truth=truth)
+
+def model_fault(setup: Setup, day=None, outage_days=OUTAGE_DAYS) -> Scenario:
+    base = cascade(setup, day)
+    i = setup.market.dates.get_loc(base.day)
+    start = setup.market.dates[max(0, i - outage_days + 1)]
+    faults = [ReturnOutage(start, base.day)]
+    return Scenario(8, "model_fault", base.portfolio, inject(setup.panel, faults), faults, base.day,
+                    expect_raised=("SingleNameBreach", "SectorBreach", "ModelIntegrityFault"),
+                    expect_action="flag the VaR model and fall back to a simpler measure; "
+                                  "the concentration repair still goes ahead",
+                    max_trades=1, limits=setup.limits,
+                    truth={**base.truth, "missing_return_days": int(i - setup.market.dates.get_loc(start) + 1)})
+
+SCENARIOS = {1: corrupt_feed, 2: single_breach, 3: two_breaches, 4: cascade,
+             5: offsetting, 6: liquidity_blocks_repair, 7: no_feasible_repair, 8: model_fault}
+
+def build(number: int, panel: pd.DataFrame, books: dict[str, Portfolio], seed: int = 0,
+          market: MarketData | None = None, limits: Limits = Limits(), params: Params = Params(),
+          **options) -> Scenario:
+    """
+    One scenario. books needs "baseline" and "cascade". options go to the scenario function
+    (e.g. day="2020-02-20", target=0.08, spike=100.0)
+    """
+    setup = Setup(panel, market or MarketData(panel), books, np.random.default_rng([seed, number]), limits, params)
+    return SCENARIOS[number](setup, **options)
+
+def build_all(panel: pd.DataFrame, books: dict[str, Portfolio], seed: int = 0, numbers=None,
+              limits: Limits = Limits(), params: Params = Params()) -> list[Scenario]:
+    market = MarketData(panel)
+    return [build(n, panel, books, seed, market, limits, params) for n in (numbers or SCENARIOS)]

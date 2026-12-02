@@ -226,6 +226,7 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/
 data/reports/
+data/scenarios/
 
 # LaTeX build artifacts
 *.aux
