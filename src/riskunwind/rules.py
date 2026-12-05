@@ -2,24 +2,39 @@
 Rule detectors and first handlers
 - detectors: one exception per day per stock or sector over a limit
 - handlers: trim a stock or sector back to its limit, VaR and liquidity escalate
+- data check: a held stock's return far outside its own history is a bad print (DataFault)
+- dispatch: any DataFault on a day freezes that day, every repair that day is held, no trades
 
 Assumptions:
 - Trade at that day's close, selling turns stock into cash, so NAV is unchanged
 - Shares rounded up so the trade clears the limit
 - Sector trim only touches the side driving it (longs if net long), in proportion to size
 - Each proposal fixes its own breach only, a stock and sector trim on the same day can overlap
+- Bad print = |return| > JUMP_Z x SD of the previous JUMP_WINDOW days' returns, on volume under
+  VOLUME_CONFIRMS x the previous 20-day average; only held stocks. Real crashes and jumps
+  trade heavily (GFC: 4-34x normal volume on the 5 such days in the books), a bad print does not
+- A freeze covers the whole book for that day, not only the bad stock (weights, NAV and VaR
+  all use every price, so one bad price makes every number that day unreliable)
+
+
+Note: file rules and assumptiosn are edited in conjunction with Claude Opus.
 """
 from __future__ import annotations
 from functools import partial
 import numpy as np
 import pandas as pd
 from riskunwind.config import Limits, Params
-from riskunwind.exceptions import (Action, LiquidityBreach, Pipeline, Response, SectorBreach,
+from riskunwind.exceptions import (Action, DataFault, LiquidityBreach, Pipeline, Response, SectorBreach,
                                    SingleNameBreach, VarBreach, escalate)
 from riskunwind.market import MarketData
 from riskunwind.metrics import daily_metrics, days_to_liquidate
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import daily_state
+
+JUMP_Z = 10.0       # a 1-day return this many SDs out is a bad print, not a move
+JUMP_WINDOW = 60    # days of history for that SD
+JUMP_MIN_DAYS = 20  # no check with less history
+VOLUME_CONFIRMS = 3.0  # a jump on this many x normal volume is real news, not a bad print
 
 class Book:
     """Portfolio plus everything the rules need, computed once"""
@@ -61,7 +76,17 @@ def liquidity(book: Book):
     for day, permno in over(book.dtl, limit):
         yield LiquidityBreach(day, book.dtl.at[day, permno], limit, book.ticker(permno))
 
-DETECTORS = [single_name, sector, var, liquidity]
+def bad_print(book: Book):
+    held = book.state.weights.columns
+    returns = book.market.returns[held]
+    sd = returns.rolling(JUMP_WINDOW, min_periods=JUMP_MIN_DAYS).std().shift()  # up to yesterday
+    normal_volume = book.market.volume[held].rolling(JUMP_MIN_DAYS, min_periods=JUMP_MIN_DAYS).mean().shift()
+    confirmed = book.market.volume[held] >= VOLUME_CONFIRMS * normal_volume
+    z = (returns / sd).mask(confirmed).loc[book.state.nav.index]
+    for day, permno in over(z, JUMP_Z):
+        yield DataFault(day, abs(z.at[day, permno]), JUMP_Z, book.ticker(permno))
+
+DETECTORS = [bad_print, single_name, sector, var, liquidity]
 
 def to_shares(book: Book, day, cut: pd.Series) -> pd.Series:
     """Weight to remove (signed like the position) -> shares to trade, rounded up"""
@@ -89,8 +114,25 @@ def trim_sector(book: Book, exc: SectorBreach) -> Response:
 def needs_solver(exc) -> Response:
     return escalate(exc, "no single-trade fix, needs the solver")
 
+def quarantine(exc: DataFault) -> Response:
+    return Response(exc, Action.FREEZE, f"quarantine {exc.subject} price, trade nothing on {exc.day.date()}")
+
+def hold_frozen_days(responses: list[Response]) -> list[Response]:
+    """Repairs on a day with a DataFault become holds: never trade on bad data"""
+    frozen = {}
+    for r in responses:
+        if r.action is Action.FREEZE:
+            frozen.setdefault(r.exc.day, r.exc.subject)
+    out = []
+    for r in responses:
+        if r.action is Action.REPAIR and r.exc.day in frozen:
+            r = Response(r.exc, Action.FREEZE, f"held, bad data on {frozen[r.exc.day]}: {r.reason}")
+        out.append(r)
+    return out
+
 def rule_pipeline(book: Book) -> Pipeline:
     p = Pipeline()
+    p.register(DataFault, quarantine)
     p.register(SingleNameBreach, partial(trim_name, book))
     p.register(SectorBreach, partial(trim_sector, book))
     p.register(VarBreach, needs_solver)
@@ -98,4 +140,4 @@ def rule_pipeline(book: Book) -> Pipeline:
     return p
 
 def check(book: Book) -> list[Response]:
-    return rule_pipeline(book).run(DETECTORS, book)
+    return hold_frozen_days(rule_pipeline(book).run(DETECTORS, book))

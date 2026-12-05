@@ -73,15 +73,23 @@ class Fault:
 
 @dataclass(frozen=True)
 class PriceShock(Fault):
-    """Genuine move: price is multiplied by `factor` from `day` on (the level shift persists)"""
+    """
+    Genuine move: price reaches `factor` x its real level on `day` and stays there.
+    days > 1 spreads the move evenly (in log terms) over the `days` trading days ending
+    on `day`, so no single day's return looks like a bad print.
+    """
     genuine: ClassVar[bool] = True
     permno: int
     day: pd.Timestamp
     factor: float
+    days: int = 1
 
     def apply(self, panel):
-        dates = _stock_rows(panel, self.permno)["date"]
-        k = pd.Series(np.where(dates >= _ts(self.day), self.factor, 1.0), index=dates.values)
+        dates = _stock_rows(panel, self.permno)["date"].reset_index(drop=True)
+        ramp = dates[dates <= _ts(self.day)].tail(self.days)
+        k = pd.Series(np.where(dates > _ts(self.day), self.factor, 1.0), index=dates.values)
+        steps = np.arange(1, len(ramp) + 1) / len(ramp)
+        k[ramp.values] = self.factor ** steps
         return scale_price(panel, self.permno, k)
 
 @dataclass(frozen=True)

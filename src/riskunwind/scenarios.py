@@ -16,10 +16,14 @@ Assumptions:
 - Deterministic: each scenario draws from default_rng([seed, number]), so the same seed
   gives the same targets, days and faults, and scenarios do not depend on each other
 - Target stocks are held, priced on the day (not stale) and under the limit before the fault
-- Price shocks are sized on the clean data so the target weight is hit exactly on the day
-- expect_raised uses exception names; DataFault and ModelIntegrityFault are not in
-  exceptions.py yet (their monitors are S2 work)
+- Price shocks are sized on the clean data so the target weight is hit exactly on the day,
+  and spread over RAMP_DAYS so the data check (rules.bad_print) does not mistake them for bad data
+- expect_raised uses exception names; ModelIntegrityFault is not in exceptions.py yet
+- grade(): passes when every expected exception is raised on the day and no more than
+  max_trades positions are traded that day
 - Scenario 4 has no region level: the data is US-only, so the cascade is stock inside sector
+
+Note: files rules and assumptions edited with the help of Claude Opus
 """
 from __future__ import annotations
 import json
@@ -28,6 +32,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from riskunwind.config import Limits, Params
+from riskunwind.exceptions import Action, Response
 from riskunwind.faults import (Fault, PriceShock, PriceSpike, ReturnOutage, VolumeShock, fault_from_dict,
                                inject)
 from riskunwind.market import MarketData
@@ -37,9 +42,11 @@ from riskunwind.state import DailyState, daily_state
 TARGET_WEIGHT = 0.07     # where a planted single-name breach lands (limit 5%)
 DAY_RANGE = (5, 30)      # fault day = this many trading days after entry (random in range)
 LIQUID_SHARE = 0.25      # scenario 6: one day of capacity covers this share of the needed trim
+RAMP_DAYS = 10           # genuine price shocks build over this many days, so they don't look like bad prints
 SPIKE = 3.0              # scenario 1: bad print, price x3 for one day on a held long
 OUTAGE_DAYS = 150        # scenario 8: days of return history removed (of the 250-day VaR window)
 
+# Scenario choices and designs were made in consultation with Claude Opus, who helped edit scenario descriptions
 @dataclass
 class Scenario:
     number: int
@@ -158,7 +165,7 @@ def shock_to_weights(state: DailyState, day, targets: dict[int, float]) -> dict[
     return {int(p): float(m) for p, m in factors.items()}
 
 def shocks(state: DailyState, day, targets: dict[int, float]) -> list[Fault]:
-    return [PriceShock(p, day, m) for p, m in shock_to_weights(state, day, targets).items()]
+    return [PriceShock(p, day, m, RAMP_DAYS) for p, m in shock_to_weights(state, day, targets).items()]
 
 def planted(setup: Setup, permno: int, weight: float) -> dict:
     return {"permno": permno, "ticker": setup.ticker(permno), "sector": setup.sector(permno), "weight": weight}
@@ -252,7 +259,7 @@ def illiquid_breach(setup: Setup, day, target: float, liquid_share: float) -> tu
     factor = liquid_share * needed / one_day
     i = setup.market.dates.get_loc(day)
     start = setup.market.dates[max(0, i - setup.params.adv_window + 1)]
-    faults = [PriceShock(a, day, m), VolumeShock(a, start, None, factor)]
+    faults = [PriceShock(a, day, m, RAMP_DAYS), VolumeShock(a, start, None, factor)]
     truth = {"breach": planted(setup, a, target), "shares_to_trim": float(needed),
              "shares_per_day": float(liquid_share * needed), "volume_factor": float(factor)}
     return day, a, faults, truth
@@ -296,6 +303,27 @@ def build(number: int, panel: pd.DataFrame, books: dict[str, Portfolio], seed: i
     """
     setup = Setup(panel, market or MarketData(panel), books, np.random.default_rng([seed, number]), limits, params)
     return SCENARIOS[number](setup, **options)
+
+def grade(s: Scenario, responses: list[Response]) -> dict:
+    """Compare the responses on the scenario's day with its expected answer"""
+    on_day = [r for r in responses if r.exc.day == s.day]
+    raised = sorted(type(r.exc).__name__ for r in on_day)
+    missing = list(expect_minus(s.expect_raised, raised))
+    traded = sorted({int(p) for r in on_day if r.action is Action.REPAIR and r.trades is not None
+                     for p, n in r.trades.items() if n != 0})
+    ok_trades = s.max_trades is None or len(traded) <= s.max_trades
+    return {"scenario": s.dirname, "day": s.day.date().isoformat(), "passed": not missing and ok_trades,
+            "missing": missing, "raised": raised, "traded": traded, "max_trades": s.max_trades,
+            "actions": sorted({r.action.value for r in on_day})}
+
+def expect_minus(expected, raised):
+    """Expected names not raised, counting repeats (2 expected SingleNameBreach need 2 raised)"""
+    left = list(raised)
+    for name in expected:
+        if name in left:
+            left.remove(name)
+        else:
+            yield name
 
 def build_all(panel: pd.DataFrame, books: dict[str, Portfolio], seed: int = 0, numbers=None,
               limits: Limits = Limits(), params: Params = Params()) -> list[Scenario]:

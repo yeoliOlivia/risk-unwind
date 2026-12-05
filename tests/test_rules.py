@@ -71,3 +71,49 @@ def test_var_and_liquidity_escalate(highvol, market):
     hard = [r for r in responses if isinstance(r.exc, (VarBreach, LiquidityBreach))]
     assert {type(r.exc) for r in hard} == {VarBreach, LiquidityBreach}
     assert all(r.action is Action.ESCALATE for r in hard)
+
+# data check and freeze (scenario 1)
+def jump_book(jump, jump_volume=1000.0):
+    # 30 days: A wiggles +/-1% a day, then moves by `jump` on the last day; B flat
+    days = pd.bdate_range("2020-01-01", periods=30)
+    a = [10.0]
+    for i in range(1, 29):
+        a.append(a[-1] * (1.01 if i % 2 else 0.99))
+    a.append(a[-1] * (1 + jump))
+    rows = []
+    for permno, ticker, sic, prices in [(1, "A", 6022, a), (2, "B", 7372, [20.0] * 30)]:
+        rets = pd.Series(prices).pct_change().tolist()
+        for i, (day, px, ret) in enumerate(zip(days, prices, rets)):
+            vol = jump_volume if (permno == 1 and i == 29) else 1000.0
+            rows.append({"date": day, "permno": permno, "ticker": ticker, "siccd": sic, "price": px,
+                         "ret": ret, "volume": vol, "shares_out": 1000})
+    positions = pd.DataFrame({"permno": [1, 2], "ticker": ["A", "B"], "shares": [30, -10],
+                              "entry_price": [10.0, 20.0], "entry_date": days[0]})[PORTFOLIO_COLS]
+    return Book(Portfolio("tiny", positions, capital=10_000.0), MarketData(pd.DataFrame(rows)),
+                Limits(single_name=0.05))
+
+def test_bad_print_freezes_the_day():
+    # A x3 on normal volume: about 200 SDs, a bad print. A goes over 5% too, but nothing trades
+    responses = check(jump_book(2.0))
+    assert {type(r.exc).__name__ for r in responses} == {"DataFault", "SingleNameBreach"}
+    assert all(r.action is Action.FREEZE for r in responses)
+    assert all(r.exc.day == pd.Timestamp("2020-02-11") for r in responses)
+
+def test_jump_on_heavy_volume_is_real():
+    # same jump on 10x volume: real news, so the breach is repaired as usual
+    [r] = check(jump_book(2.0, jump_volume=10_000.0))
+    assert isinstance(r.exc, SingleNameBreach) and r.action is Action.REPAIR
+
+def test_normal_move_is_not_a_bad_print():
+    assert check(jump_book(0.03)) == []
+
+def test_freeze_only_holds_its_own_day(cascade, market):
+    # cascade book breaches every day; a bad print on one day holds that day only
+    from riskunwind.faults import PriceSpike, inject
+    from riskunwind.synthetic import make_panel
+    day = market.dates[market.dates.get_loc(pd.Timestamp("2020-02-03")) + 10]
+    victim = int(cascade.positions["permno"].iloc[-1])
+    book = Book(cascade, MarketData(inject(make_panel(), [PriceSpike(victim, day, 3.0)])))
+    responses = check(book)
+    assert {r.action for r in responses if r.exc.day == day} == {Action.FREEZE}
+    assert any(r.action is Action.REPAIR for r in responses if r.exc.day != day)

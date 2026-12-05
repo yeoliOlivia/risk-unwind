@@ -11,7 +11,7 @@ from riskunwind.market import MarketData
 from riskunwind.rules import Book, check
 from riskunwind.state import daily_state
 
-# Decision of what type of tests to create were done in conjunction/consultation with Claude.
+# Decision of what type of tests to create were done in conjunction/consultation with Claude Opus.
 DAYS = pd.bdate_range("2020-02-03", periods=5)
 
 def tiny_panel():
@@ -199,3 +199,44 @@ def test_save_and_load(built, tmp_path):
     assert back.to_dict() == s.to_dict()
     assert back.faults == s.faults
     pd.testing.assert_frame_equal(back.market().prices, s.market().prices)
+
+def test_price_shock_ramp():
+    out = inject(tiny_panel(), [PriceShock(2, DAYS[3], 4.0, days=2)])
+    # 2-day ramp ending on day 4: x2 on day 3, x4 from day 4 on
+    assert col(out, 2, "price") == pytest.approx([20.0, 20.0, 40.0, 80.0, 80.0])
+    assert col(out, 2, "ret")[1:] == pytest.approx([0.0, 1.0, 1.0, 0.0])
+    out = inject(tiny_panel(), [PriceShock(2, DAYS[1], 4.0, days=2)])
+    assert col(out, 2, "price") == pytest.approx([40.0, 80.0, 80.0, 80.0, 80.0])
+
+# grading (scenario 1 is the first to pass end to end)
+
+def test_grade_counts_repeats(built):
+    s = built[0][3]
+    two = check(Book(s.portfolio, s.market(), s.limits))
+    assert scenarios.grade(s, two)["passed"]
+    one = [r for r in two if not (r.exc.day == s.day and r.exc.subject == s.truth["breaches"][1]["ticker"])]
+    assert scenarios.grade(s, one)["missing"] == ["SingleNameBreach"]
+
+def test_scenario_1_trades_nothing(built):
+    s = built[0][1]
+    book = Book(s.portfolio, s.market(), s.limits)
+    g = scenarios.grade(s, check(book))
+    assert g["passed"] and g["traded"] == [] and g["actions"] == ["freeze"]
+    faults = [r.exc for r in check(book) if r.exc.day == s.day and type(r.exc).__name__ == "DataFault"]
+    assert [f.subject for f in faults] == [s.truth["corrupted"]["ticker"]]
+
+def test_without_types_scenario_1_trades_on_the_bad_price(built):
+    # same monitors, no DataFault check or freeze: it sells the stock with the fake price
+    from riskunwind.rules import DETECTORS, bad_print, rule_pipeline
+    s = built[0][1]
+    book = Book(s.portfolio, s.market(), s.limits)
+    naive = rule_pipeline(book).run([d for d in DETECTORS if d is not bad_print], book)
+    g = scenarios.grade(s, naive)
+    assert not g["passed"]
+    assert s.truth["corrupted"]["permno"] in g["traded"]
+
+def test_genuine_shocks_are_not_bad_prints(built):
+    found, _ = built
+    for n in (2, 3, 5, 6, 7):
+        _, raised = raised_on_day(found[n])
+        assert "DataFault" not in {type(e).__name__ for e in raised}

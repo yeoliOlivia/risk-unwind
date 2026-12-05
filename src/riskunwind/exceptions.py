@@ -58,10 +58,15 @@ class RegimeChange(RiskException):
 class DetectorError(RiskException):
     pass
 
+class DataFault(RiskException):
+    """Input data can't be trusted: quarantine it, trade nothing that day"""
+    pass # (ex: a bad price print)
+
 class Action(Enum):
     REPAIR = "repair"       # propose trades
     TIGHTEN = "tighten"     # stricter limits
     ESCALATE = "escalate"   # hand to a person
+    FREEZE = "freeze"       # bad data: trade nothing that day
 
 @dataclass
 class Response:

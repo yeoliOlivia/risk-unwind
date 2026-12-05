@@ -20,9 +20,10 @@ You need a WRDS login for real data (it'll prompt you).
 .venv/bin/python builds/build_portfolios.py --panel data/raw/crsp_gfc.csv.gz --entry-date 2007-07-02
 .venv/bin/python builds/risk_report.py --panel data/raw/crsp_gfc.csv.gz
 .venv/bin/python builds/make_scenarios.py --panel data/raw/crsp_gfc.csv.gz
+.venv/bin/python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz
 ```
 
-`make_scenarios.py` writes the 8 evaluation scenarios to `data/scenarios/gfc/` (gitignored, the panels are CRSP). Same `--seed` gives the same scenarios.
+`make_scenarios.py` writes the 8 evaluation scenarios to `data/scenarios/gfc/` (gitignored, the panels are CRSP). Same `--seed` gives the same scenarios. `run_scenarios.py` builds them in memory, runs the rules and prints PASS/FAIL for each.
 
 Without WRDS, run `builds/make_synthetic.py` to get fake data with the same core columns.
 
@@ -44,7 +45,7 @@ All in `src/riskunwind/` unless noted.
 | `exceptions.py` | exception types and the detect / handle / escalate pipeline |
 | `faults.py` | S0 fault injection: price shocks, bad ticks, frozen prices, cut feeds, missing returns, volume droughts |
 | `scenarios.py` | the 8 evaluation scenarios, each a portfolio + faulted panel + the expected answer |
-| `rules.py` | limit checks; trims stocks and sectors, escalates VaR and liquidity |
+| `rules.py` | limit checks; trims stocks and sectors, escalates VaR and liquidity; bad-price check (DataFault) freezes the day |
 | `config.py` | limits, parameters, SIC to sector mapping (limits are placeholders for now) |
 | `builds/` | scripts to run everything |
 
@@ -60,6 +61,7 @@ All in `src/riskunwind/` unless noted.
 | Missing / delisted | held at last price and can't be traded; delisting returns aren't added |
 | VaR | 1-day historical, today's weights over up to 250 past days |
 | Days to liquidate | shares / (20% x 20-day average volume) |
+| Bad price | return over 10 SDs of its last 60 days, on under 3x normal volume; any one freezes all trades that day |
 | Faults | applied to the raw panel before `MarketData`; price faults scale `ret` too, so they never look like splits |
 | Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data) |
 
