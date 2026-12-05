@@ -10,7 +10,6 @@ import pandas as pd
 
 from riskunwind import crsp_data
 
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("panel", type=Path)

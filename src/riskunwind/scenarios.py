@@ -243,9 +243,9 @@ def offsetting(setup: Setup, day=None, target=TARGET_WEIGHT) -> Scenario:
 
 def illiquid_breach(setup: Setup, day, target: float, liquid_share: float) -> tuple:
     """
-    Price shock to `target` plus a volume cut from (adv_window - 1) days before `day` to the
-    end, so ADV on `day` is fully shocked. One day of trading then covers `liquid_share` of the
-    trim back to the limit (0 = cannot trade at all).
+    Price shock to `target` + volume cut from (adv_window - 1) days before `day` to the end
+    - ADV on `day` is fully shocked
+    - 1 day of trading covers `liquid_share` of the trim (0 = can't trade at all)
     """
     state = setup.state("baseline")
     day = pick_day(setup, state, day)
@@ -298,8 +298,8 @@ def build(number: int, panel: pd.DataFrame, books: dict[str, Portfolio], seed: i
           market: MarketData | None = None, limits: Limits = Limits(), params: Params = Params(),
           **options) -> Scenario:
     """
-    One scenario. books needs "baseline" and "cascade". options go to the scenario function
-    (e.g. day="2020-02-20", target=0.08, spike=100.0)
+    One scenario, books needs "baseline" and "cascade"
+    options go to the scenario function (ex: day="2020-02-20", target=0.08, spike=100.0)
     """
     setup = Setup(panel, market or MarketData(panel), books, np.random.default_rng([seed, number]), limits, params)
     return SCENARIOS[number](setup, **options)

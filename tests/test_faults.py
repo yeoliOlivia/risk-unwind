@@ -240,3 +240,14 @@ def test_genuine_shocks_are_not_bad_prints(built):
     for n in (2, 3, 5, 6, 7):
         _, raised = raised_on_day(found[n])
         assert "DataFault" not in {type(e).__name__ for e in raised}
+
+def test_netting_passes_scenario_5_and_changes_nothing_else(built):
+    found, _ = built
+    for n, s in found.items():
+        book = Book(s.portfolio, s.market(), s.limits)
+        with_net, without = scenarios.grade(s, check(book)), scenarios.grade(s, check(book, netting=False))
+        if n == 5:
+            assert with_net["passed"] and with_net["traded"] == [] and with_net["actions"] == ["net"]
+            assert not without["passed"]
+        else:
+            assert with_net == without

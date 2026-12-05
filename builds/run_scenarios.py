@@ -1,8 +1,7 @@
 """
 Builds the 8 scenarios in memory, runs the rules on each and grades the answer
 
-A scenario passes when every expected exception is raised on its day and no more than
-max_trades positions are traded that day.
+Pass = every expected exception raised on its day, <= max_trades positions traded that day
 
 To run (after build_portfolios.py, same panel):
 1. python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz

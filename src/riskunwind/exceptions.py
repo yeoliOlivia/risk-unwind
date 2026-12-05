@@ -67,6 +67,7 @@ class Action(Enum):
     TIGHTEN = "tighten"     # stricter limits
     ESCALATE = "escalate"   # hand to a person
     FREEZE = "freeze"       # bad data: trade nothing that day
+    NET = "net"             # offset by another breach, nothing left to fix
 
 @dataclass
 class Response:

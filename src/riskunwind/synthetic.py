@@ -1,5 +1,5 @@
 """
-Create fake data set. 
+Create fake data set
 Includes daily stocks with the same columns as the CRSP pull
 
 Contains: one market factor + per-stock noise
@@ -54,12 +54,10 @@ def make_prices(rng, rets: np.ndarray) -> np.ndarray:
     start_price = rng.uniform(15, 200, rets.shape[1])
     return start_price * np.cumprod(1 + rets, axis=0)
 
-
 def make_volume(rng, n_days: int, n_stocks: int) -> np.ndarray:
     """Assigns shares traded per day"""
     typical = rng.uniform(5e5, 5e6, n_stocks)
     return rng.lognormal(np.log(typical), 0.3, (n_days, n_stocks)).round()
-
 
 def make_panel(start: str = "2019-01-01", end: str = "2020-05-29", seed: int = 0) -> pd.DataFrame:
     """

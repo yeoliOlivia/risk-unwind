@@ -28,6 +28,7 @@ from riskunwind.exceptions import (Action, DataFault, LiquidityBreach, Pipeline,
                                    SingleNameBreach, VarBreach, escalate)
 from riskunwind.market import MarketData
 from riskunwind.metrics import daily_metrics, days_to_liquidate
+from riskunwind.netting import net
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import daily_state
 
@@ -139,5 +140,14 @@ def rule_pipeline(book: Book) -> Pipeline:
     p.register(LiquidityBreach, needs_solver)
     return p
 
-def check(book: Book) -> list[Response]:
-    return hold_frozen_days(rule_pipeline(book).run(DETECTORS, book))
+def check(book: Book, netting: bool = True) -> list[Response]:
+    """
+    detect -> net (S3) -> handle -> freeze days with bad data
+    netting=False is the per-breach baseline: every breach handled on its own
+    """
+    p = rule_pipeline(book)
+    found = p.detect(DETECTORS, book)
+    netted = []
+    if netting:
+        found, netted = net(found, book)
+    return hold_frozen_days([p.handle(e) for e in found] + netted)

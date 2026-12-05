@@ -1,9 +1,10 @@
 """
 Builds the 8 evaluation scenarios (S0 fault injection) into data/scenarios/<panel>/
 
-Each scenario folder has the faulted panel, the portfolio and scenario.json (faults,
-grading day, expected exceptions and action, planted facts). Load one with
-riskunwind.scenarios.Scenario.load(folder).
+Each scenario folder has:
+- faulted panel, portfolio
+- scenario.json (faults, grading day, expected exceptions + action, planted facts)
+- load one with riskunwind.scenarios.Scenario.load(folder)
 
 To run (after build_portfolios.py, same panel):
 1. python builds/make_scenarios.py --panel data/raw/crsp_gfc.csv.gz

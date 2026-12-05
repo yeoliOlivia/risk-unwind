@@ -74,9 +74,8 @@ class Fault:
 @dataclass(frozen=True)
 class PriceShock(Fault):
     """
-    Genuine move: price reaches `factor` x its real level on `day` and stays there.
-    days > 1 spreads the move evenly (in log terms) over the `days` trading days ending
-    on `day`, so no single day's return looks like a bad print.
+    Genuine move: price goes to `factor` x real level on `day` and stays
+    days > 1 spreads it evenly (log terms) over the days ending on `day`, so it doesn't look like a bad print
     """
     genuine: ClassVar[bool] = True
     permno: int
@@ -110,8 +109,8 @@ class PriceSpike(Fault):
 @dataclass(frozen=True)
 class FrozenPrice(Fault):
     """
-    Stuck feed: price repeats the last value before `start`, ret is 0, volume still prints.
-    Unlike a cut feed, MarketData does not mark these days stale.
+    Stuck feed: price repeats last value before `start`, ret = 0, volume still prints
+    unlike a cut feed, MarketData does not mark these stale
     """
     genuine: ClassVar[bool] = False
     permno: int
@@ -148,8 +147,8 @@ class FeedOutage(Fault):
 @dataclass(frozen=True)
 class ReturnOutage(Fault):
     """
-    Return history missing, prices fine. Positions still value correctly, but the
-    VaR model reads missing returns as 0 and understates risk (a model input fault).
+    Return history missing, prices fine
+    positions still value correctly, but VaR reads missing ret as 0 and understates risk (model input fault)
     """
     genuine: ClassVar[bool] = False
     start: pd.Timestamp

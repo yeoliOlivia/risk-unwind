@@ -4,7 +4,7 @@ Takes in daily stock data (from WRDS)
 Returns df with col: date, permno, ticker, siccd, price, ret, volume, shares_out
 plus cfacpr, cfacshr (CRSP cumulative split factors) when the table has them
 
-Prices are raw (not split-adjusted); MarketData does the adjusting.
+Prices are raw (not split-adjusted), MarketData does the adjusting
 """
 from __future__ import annotations
 from datetime import date, timedelta
@@ -139,7 +139,6 @@ def pull(db, start: date, end: date, n_stocks: int = 100, table: str = "auto") -
     panel = query(db, table, start, end, permnos)
     panel = panel.drop_duplicates(["date", "permno"]).sort_values(["date", "permno"]).reset_index(drop=True)
     return panel, table
-
 
 def summarize(panel: pd.DataFrame) -> str:
     """Sanity report printed after a pull"""

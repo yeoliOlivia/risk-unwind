@@ -15,7 +15,6 @@ from riskunwind import crsp_data, synthetic
 
 DATA_RAW_PATH = Path(__file__).resolve().parents[1] / "data" / "raw"
 
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--start", default="2019-01-01")
