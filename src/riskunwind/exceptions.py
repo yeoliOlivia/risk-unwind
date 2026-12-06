@@ -49,8 +49,27 @@ class VarBreach(LimitBreach):
 class LiquidityBreach(LimitBreach):
     pass
 
-class ReserveBreach(LimitBreach):
+class SecondaryBreach(LimitBreach):
+    """Book-level measures: solved after the primary limits, shown apart in reports"""
     pass
+
+class GrossBreach(SecondaryBreach):
+    pass
+
+class NetBreach(SecondaryBreach):
+    pass
+
+class ShortfallBreach(SecondaryBreach):
+    pass
+
+class StressBreach(SecondaryBreach):
+    pass # subject = stress scenario (ex: "market -10%")
+
+class DrawdownBreach(SecondaryBreach):
+    pass
+
+class ReserveBreach(SecondaryBreach):
+    pass # a floor: value under the limit
 
 class RegimeChange(RiskException):
     pass
@@ -62,6 +81,14 @@ class DataFault(RiskException):
     """Input data can't be trusted: quarantine it, trade nothing that day"""
     pass # (ex: a bad price print)
 
+class ModelIntegrityFault(RiskException):
+    """A risk model's inputs can't be trusted: use a simpler measure, repairs that don't need the model go ahead"""
+    pass # (ex: half the return history behind VaR is missing), subject = the model
+
+class Delisted(RiskException):
+    """A held stock stopped trading for good (bought out or failed): the position is over, nothing to trade"""
+    pass # value = last price, subject = ticker
+
 class Action(Enum):
     REPAIR = "repair"       # propose trades
     TIGHTEN = "tighten"     # stricter limits
@@ -69,6 +96,8 @@ class Action(Enum):
     FREEZE = "freeze"       # bad data: trade nothing that day
     NET = "net"             # offset by another breach, nothing left to fix
     COVERED = "covered"     # cleared by another breach's repair, no trade of its own
+    SETTLE = "settle"       # position gone: booked as cash at the last price, a person checks what was received
+    FALLBACK = "fallback"   # model flagged: its number is replaced by a simpler measure
 
 @dataclass
 class Response:

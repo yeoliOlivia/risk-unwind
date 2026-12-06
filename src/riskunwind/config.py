@@ -16,6 +16,15 @@ class Limits:
     sector: float = 0.25 # max |longs - shorts|
     var: float = 0.03   # max 1-day VaR
     days_to_liquidate: float = 5.0
+    # secondary: typical mid net long/short fund (gross under 150%, net 30-60%, stop loss at 5% down)
+    gross: float = 1.50         # max longs + |shorts|
+    net_max: float = 0.60       # longs - |shorts| between these two
+    net_min: float = -0.10
+    shortfall: float = 0.04     # max 1-day expected shortfall
+    stress: float = 0.10        # max loss in any stress scenario
+    drawdown: float = 0.05      # stop loss: propose cutting gross by DEGROSS
+    drawdown_escalate: float = 0.10  # ... and hand to a person
+    reserve: float = 0.30       # min (free cash + longs sellable in 1 day) / NAV
 
 @dataclass(frozen=True)
 class Params:
@@ -23,6 +32,8 @@ class Params:
     participation: float = 0.20 # max share of a day volume 
     var_window: int = 250   # days of history
     var_confidence: float = 0.95
+    degross: float = 1 / 3  # share of gross cut after a drawdown stop
+    market_shock: float = 0.10  # stress: every stock -/+ this much
 
 # SIC = 4-digit industry code from CRSP
 # no match --> 2-digit group

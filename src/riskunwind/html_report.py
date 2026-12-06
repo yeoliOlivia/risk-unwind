@@ -315,14 +315,19 @@ def outcome_chart(s, book, joint, after_base: pd.Series, after_joint: pd.Series)
 def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio], title_text: str) -> str:
     from riskunwind import scenarios as sc
     from riskunwind.correlate import weights_after
+    from riskunwind.exceptions import SecondaryBreach
     from riskunwind.rules import Book, check
+
+    def secondary(e) -> bool:
+        return isinstance(e, SecondaryBreach)
+    tag = " <span class=sec>secondary</span>"
 
     summary, cards = "", ""
     passed = {"base": 0, "joint": 0, "solved": 0}
     for s in built:
         faulted = s.market()
         book = Book(s.portfolio, faulted, s.limits)
-        base, joint, solved = check(book, joint=False), check(book), check(book, solver=True)
+        base, joint, solved = check(book, joint=False), check(book), check(book, solver=True, days=[s.day])
         g_base, g_joint, g_solved = sc.grade(s, base), sc.grade(s, joint), sc.grade(s, solved)
         passed["base"] += g_base["passed"]
         passed["joint"] += g_joint["passed"]
@@ -335,7 +340,9 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
         def verdict(g):
             cls = "pos" if g["passed"] else "neg"
             return f"<span class={cls}>{'PASS' if g['passed'] else 'FAIL'}</span>"
-        summary += (f"<tr><td><a href='#s{s.number}'>{s.number}. {s.name.replace('_', ' ')}</a></td>"
+        is_sec = s.number > 8  # 9-12: the secondary limits
+        summary += (f"<tr{' class=secrow' if is_sec else ''}><td><a href='#s{s.number}'>{s.number}. "
+                    f"{s.name.replace('_', ' ')}</a>{tag if is_sec else ''}</td>"
                     f"<td>{s.expect_action}</td><td>{verdict(g_base)}</td><td class=n>{len(g_base['traded'])}</td>"
                     f"<td class=n>${d_base:,.0f}</td><td>{verdict(g_joint)}</td><td class=n>{len(g_joint['traded'])}</td>"
                     f"<td class=n>${d_joint:,.0f}</td><td>{verdict(g_solved)}</td><td class=n>{len(g_solved['traded'])}</td>"
@@ -361,7 +368,8 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
                                    f"<div class=why>{x.reason}</div>" for x in rs)
             cause = next((x.cause for x in group if x.cause is not None), None)
             cause_text = f"{type(cause).__name__} {cause.subject}" if cause is not None else ""
-            rows += (f"<tr><td>{key[0]}</td><td>{key[1] or '-'}</td><td class=n>{measured}</td>"
+            sec = secondary(r.exc)
+            rows += (f"<tr{' class=secrow' if sec else ''}><td>{key[0]}{tag if sec else ''}</td><td>{key[1] or '-'}</td><td class=n>{measured}</td>"
                      f"<td>{cell(base_by.get(key, []))}</td><td>{cell(group)}</td><td>{cell(solved_by.get(key, []))}</td>"
                      f"<td>{cause_text}</td></tr>")
 
@@ -387,7 +395,8 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
 <div><h3>2. Result</h3>Per-breach baseline {verdict(g_base)}: {len(g_base['traded'])} positions, ${d_base:,.0f}<br>
 S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
 <br>S3 + S4 {verdict(g_solved)}: {len(g_solved['traded'])} positions, ${d_solved:,.0f}
-{('<br>Missing: ' + ', '.join(g_joint['missing'])) if g_joint['missing'] else ''}</div></div>
+{('<br>Missing: ' + ', '.join(g_joint['missing'])) if g_joint['missing'] else ''}
+{('<br>Left escalated by S3: ' + ', '.join(g_joint['stuck'])) if g_joint['stuck'] else ''}</div></div>
 {f'<img src="{inj}" alt="Clean vs faulted data around the graded day">' if inj else ''}
 <h3>3. Detect, then handle (S2, S3, S4)</h3>
 <div class="scroll"><table class="grid"><tr><th>Exception</th><th>Subject</th><th class=n>Measured</th>
@@ -410,10 +419,11 @@ S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
         counts = pd.Series([r.action.value for r in joint]).value_counts()
         b, j, sv = daily["base"].sum(), daily["joint"].sum(), daily["solved"].sum()
         left = sum(r.action.value == "escalate" for r in solved)
+        n_sec = len({id(r.exc) for r in joint if secondary(r.exc)})
         book_rows += (f"<tr><td>{kind}</td><td class=n>${b / 1e6:,.1f}M</td><td class=n>${j / 1e6:,.1f}M</td>"
                       f"<td class=n>{(1 - j / b) if b else 0:.0%}</td>"
                       + "".join(f"<td class=n>{counts.get(a, 0):,}</td>" for a in ("repair", "net", "covered", "escalate", "freeze"))
-                      + f"<td class=n>${sv / 1e6:,.1f}M</td><td class=n>{left:,}</td></tr>")
+                      + f"<td class=n>${sv / 1e6:,.1f}M</td><td class=n>{left:,}</td><td class=n>{n_sec:,}</td></tr>")
         curves.append((kind, daily["base"].cumsum() / 1e6, daily["joint"].cumsum() / 1e6))
     fig = Figure(figsize=(9.6, 2.6))
     axes = fig.subplots(1, len(curves), squeeze=False)[0]
@@ -444,7 +454,9 @@ S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
 <th class=n>$ traded</th></tr>{summary}</table></div>
 <div class="foot">Pipeline: S0 injects the fault · S2 monitors raise typed exceptions · S3 nets offsetting breaches,
 repairs stock then sector then VaR (re-measuring after each), caps trades at one day of volume · a bad price freezes the day
-· S4 runs one LP per day on what S3 escalated (check(book, solver=True)).
+· S4 runs one LP per day on what S3 escalated (check(book, solver=True)), primary limits first.
+Rows marked secondary (gross, net, shortfall, stress, drawdown, cash buffer) are book-level limits solved after the primary ones;
+scenarios 9-12 test them and fail when a secondary breach is left escalated.
 "Per-breach" handles every exception on its own (check(book, joint=False)).</div>
 {cards}
 <h2 id="books">Whole Period, Clean Books</h2>
@@ -452,7 +464,7 @@ repairs stock then sector then VaR (re-measuring after each), caps trades at one
 compare the two columns, not the totals to the book size.</div>
 <div class="scroll"><table class="grid"><tr><th>Book</th><th class=n>Per-breach $</th><th class=n>S3 $</th><th class=n>Less</th>
 <th class=n>Repair</th><th class=n>Net</th><th class=n>Covered</th><th class=n>Escalate</th><th class=n>Freeze</th>
-<th class=n>S3 + S4 $</th><th class=n>S3 + S4 escalate</th></tr>{book_rows}</table></div>
+<th class=n>S3 + S4 $</th><th class=n>S3 + S4 escalate</th><th class=n>Secondary breaches</th></tr>{book_rows}</table></div>
 <img src="{to_png(fig)}" alt="Cumulative dollars of trades proposed, per-breach vs S3">
 </main></body></html>
 """
@@ -464,5 +476,7 @@ h3{{font-size:13px;font-weight:700;margin:14px 0 4px}}
 .steps ul{{margin:0;padding-left:18px}}
 .grid td{{vertical-align:top;white-space:normal}}
 .why{{color:{MUTED};font-size:11px}}
+.sec{{color:{MUTED};font-size:10px;border:1px solid {MUTED};border-radius:3px;padding:0 3px;margin-left:4px}}
+.secrow td{{color:{MUTED}}}
 a{{color:{INK}}}
 """

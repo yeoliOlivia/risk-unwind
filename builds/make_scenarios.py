@@ -1,5 +1,5 @@
 """
-Builds the 8 evaluation scenarios (S0 fault injection) into data/scenarios/<panel>/
+Builds the 12 evaluation scenarios (S0 fault injection) into data/scenarios/<panel>/
 
 Each scenario folder has:
 - faulted panel, portfolio

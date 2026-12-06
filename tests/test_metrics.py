@@ -90,10 +90,18 @@ def test_cash_buffer_hand_worked():
     pf = one_stock_book(market, 500)
     assert cash_buffer(daily_state(pf, market), market).iloc[-1] == pytest.approx(0.4)
 
-def test_cash_buffer_ignores_shorts():
+def test_cash_buffer_short_proceeds_not_free():
+    # short $5000 on $5000 capital: cash $10000, but $5000 backs the short --> free cash = NAV
     market = one_stock_market([0.0] * 20)
     pf = one_stock_book(market, -500)
-    assert cash_buffer(daily_state(pf, market), market).iloc[-1] == 0.0
+    assert cash_buffer(daily_state(pf, market), market).iloc[-1] == pytest.approx(1.0)
+
+def test_cash_buffer_counts_free_cash():
+    # long $5000 on $10000 capital: $5000 free cash + $2000 sellable --> 70%
+    market = one_stock_market([0.0] * 20)
+    positions = one_stock_book(market, 500).positions
+    pf = Portfolio("one", positions, capital=10_000.0)
+    assert cash_buffer(daily_state(pf, market), market).iloc[-1] == pytest.approx(0.7)
 
 def test_cascade_entry_day_matches_builder(cascade, market):
     m = daily_metrics(cascade, market).iloc[0]

@@ -91,6 +91,19 @@ def test_delisted_stock_held_at_last_price():
     assert market.volume[1].tolist()[2:] == [0.0, 0.0]
     assert list(market.delisted.index) == [1]
 
+def test_gone_stock_is_settled_as_cash():
+    # A stops trading after day 2: held at $12 for GONE_DAYS, then the $1200 is cash and the weight is 0
+    from riskunwind.market import GONE_DAYS
+    nan = float("nan")
+    market = tiny_market([10.0, 12.0] + [nan] * (GONE_DAYS + 1), [20.0] * (GONE_DAYS + 3))
+    with pytest.warns(UserWarning):
+        state = daily_state(tiny_book(), market)
+    assert market.gone[1].tolist() == [False] * (GONE_DAYS + 1) + [True, True]
+    assert state.values[1].tolist() == [1000.0, 1200.0] + [1200.0] * (GONE_DAYS - 1) + [0.0, 0.0]
+    assert state.settled[1].tolist()[-2:] == [1200.0, 1200.0]
+    assert state.weights[1].iloc[-1] == 0.0
+    assert state.nav.iloc[-1] == state.nav.iloc[1]   # booked at the last price: NAV does not move
+
 def test_zero_price_counts_as_missing():
     market = tiny_market([10.0, 0.0, 11.0], [20.0, 20.0, 20.0])
     assert market.prices[1].tolist() == [10.0, 10.0, 11.0]

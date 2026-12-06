@@ -6,8 +6,12 @@ Cleaning done here so every downstream module sees the same numbers:
 - Splits: prices and volumes put on each stock's first-day share basis (2-for-1 split != 50% loss)
 - uses CRSP cfacpr/cfacshr if the panel has them, else infers splits from price jumps ret doesn't explain
 - Missing prices: gaps after first price filled with last price (stale)
-- Delisted stocks (ex: Lehman Sept 2008) held at last price, 0 volume --> can't liquidate
-- Delisting returns not applied
+- No price (halted, delisted, acquired): held at last price, 0 volume --> can't trade it
+- No price for GONE_DAYS in a row --> gone: the position is over, state.py books it as cash at the last price
+  (decided from past days only, nobody knows on the day whether a stock will trade again)
+- Gone covers buyouts (ex: Anheuser-Busch Nov 2008, paid in cash) and failures (ex: Lehman Sept 2008, last
+  price is about what was left); a buyout paid in the buyer's shares is treated like cash
+- Delisting returns not applied (not in the pull)
 """
 from __future__ import annotations
 import warnings
@@ -19,6 +23,7 @@ from riskunwind.config import sic_to_sector
 
 # |log(price ratio / (1 + ret))| above this counts as a split (about +/-22%)
 SPLIT_TOLERANCE = 0.2
+GONE_DAYS = 5   # trading days in a row without a price before a stock counts as gone
 
 def infer_split_factor(prices: pd.DataFrame, returns: pd.DataFrame) -> pd.DataFrame:
     """
@@ -79,6 +84,7 @@ class MarketData:
         self.prices = adj_prices.ffill()
         self.stale = self.prices.notna() & ~self.traded
         self.volume = adj_volume.mask(self.stale, 0.0)
+        self.gone = self.stale.rolling(GONE_DAYS).sum() == GONE_DAYS
 
         # last real price per stock; stocks whose last price is before the panel ends
         self.last_trade = self.traded.apply(lambda c: c[c].index.max())

@@ -68,7 +68,7 @@ def net(excs: list[RiskException], book) -> dict[int, Response]:
 
 def weights_after(book, day, traded: pd.Series) -> pd.Series:
     """Weights on `day` if `traded` (permno -> shares) were done at the close"""
-    shares = book.shares.add(traded, fill_value=0)
+    shares = book.held(day).add(traded, fill_value=0)
     return shares * book.market.prices.loc[day, shares.index] / book.state.nav[day]
 
 def remeasure(exc: RiskException, book, traded: pd.Series) -> float:

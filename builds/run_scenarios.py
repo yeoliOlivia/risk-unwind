@@ -1,5 +1,5 @@
 """
-Builds the 8 scenarios in memory, runs the rules on each (S3, then S3 + S4) and grades the answer
+Builds the 12 scenarios in memory, runs the rules on each (S3, then S3 + S4) and grades the answer
 
 Pass = every expected exception raised on its day, <= max_trades positions traded that day
 
@@ -28,7 +28,7 @@ def main() -> None:
     ap.add_argument("--portfolios", type=Path, default=DATA / "portfolios",
                     help="folder with baseline.csv and cascade.csv")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--only", type=int, nargs="*", default=None, help="scenario numbers (default: all 8)")
+    ap.add_argument("--only", type=int, nargs="*", default=None, help="scenario numbers (default: all 12)")
     ap.add_argument("--html", action="store_true", help="write data/reports/scenarios_<panel>.html")
     a = ap.parse_args()
 
@@ -39,7 +39,7 @@ def main() -> None:
     passed = solved = 0
     for s in built:
         book = Book(s.portfolio, s.market(), s.limits)
-        g, g4 = scenarios.grade(s, check(book)), scenarios.grade(s, check(book, solver=True))
+        g, g4 = scenarios.grade(s, check(book)), scenarios.grade(s, check(book, solver=True, days=[s.day]))
         passed += g["passed"]
         solved += g4["passed"]
         print(f"{'PASS' if g['passed'] else 'FAIL'}  {g['scenario']:26s} {g['day']}  "
