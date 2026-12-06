@@ -61,7 +61,8 @@ All in `src/riskunwind/` unless noted.
 | Weights | fraction of NAV |
 | Sector limit | applies to net sector weight (absolute value) |
 | Splits | adjusted to the first day in the data, so share counts may not match real ones at entry |
-| Missing / delisted | held at last price and can't be traded; delisting returns aren't added |
+| Missing price | held at last price and can't be traded (liquidity breach, escalated) |
+| Gone (bought out / failed) | no price 5 trading days in a row = gone: raises Delisted once, the position is booked as cash at its last price (NAV unchanged), weight 0, no more breaches or trades; decided from past days only; delisting returns aren't added |
 | VaR | 1-day historical, today's weights over up to 250 past days |
 | Days to liquidate | shares / (20% x 20-day average volume) |
 | Netting | a long and a short single-name breach in the same sector net; pair under the limit = no trade, over = trim the bigger leg only |
@@ -82,6 +83,7 @@ All in `src/riskunwind/` unless noted.
 | Faults | applied to the raw panel before `MarketData`; price faults scale `ret` too, so they never look like splits |
 | Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data); 9-12 plant a secondary breach with a tighter limit and fail if it is left escalated |
 
-## Known issue
+## Known limits
 
-Acquired stocks are treated the same as failed ones (like Lehman), so they show up as liquidity breaches. Still need to fix this.
+- A buyout paid in the buyer's shares is booked as cash at the last price (the pull has no delisting codes or returns).
+- A stock is only called gone after 5 trading days without a price; until then it is an untradeable position and escalates.

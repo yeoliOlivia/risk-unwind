@@ -67,8 +67,9 @@ def days_to_liquidate(portfolio: Portfolio, state: DailyState, market: MarketDat
     shares = portfolio.positions.set_index("permno")["shares"].abs()
     adv = market.adv(params.adv_window).loc[state.nav.index, shares.index]
     dtl = shares / (params.participation * adv)
-    # no price that day (delisted / halted): cannot trade at all
-    return dtl.mask(market.stale.loc[state.nav.index, shares.index], np.inf)
+    # no price that day (halted): cannot trade at all; gone: nothing left to liquidate
+    dtl = dtl.mask(market.stale.loc[state.nav.index, shares.index], np.inf)
+    return dtl.mask(market.gone.loc[state.nav.index, shares.index], 0.0)
 
 def daily_capacity(portfolio: Portfolio, state: DailyState, market: MarketData,
                    params: Params = Params()) -> pd.DataFrame:

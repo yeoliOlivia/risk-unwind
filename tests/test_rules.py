@@ -124,3 +124,41 @@ def test_freeze_only_holds_its_own_day(cascade, market):
     assert not any(isinstance(r.exc, SingleNameBreach) and r.action is not Action.FREEZE
                    for r in responses if r.exc.day == day)
     assert any(r.action is Action.REPAIR for r in responses if r.exc.day != day)
+
+# gone stocks (bought out or failed)
+
+def gone_book(shares_a=80, days_gone=8):
+    # A (8% long) trades for 3 days, then never again; B keeps trading
+    from riskunwind.config import Params
+    days = pd.bdate_range("2020-02-03", periods=3 + days_gone)
+    rows = []
+    for permno, ticker, sic in [(1, "A", 6022), (2, "B", 7372)]:
+        for i, day in enumerate(days):
+            dead = permno == 1 and i >= 3
+            rows.append({"date": day, "permno": permno, "ticker": ticker, "siccd": sic,
+                         "price": float("nan") if dead else 10.0, "ret": float("nan") if dead else 0.0,
+                         "volume": float("nan") if dead else 1e6, "shares_out": 1000})
+    positions = pd.DataFrame({"permno": [1, 2], "ticker": ["A", "B"], "shares": [shares_a, 10],
+                              "entry_price": 10.0, "entry_date": days[0]})[PORTFOLIO_COLS]
+    with pytest.warns(UserWarning):
+        return Book(Portfolio("tiny", positions, capital=10_000.0), MarketData(pd.DataFrame(rows)),
+                    Limits(), Params(adv_window=1)), days
+
+def test_gone_stock_settles_once_and_stops_breaching():
+    from riskunwind.exceptions import Delisted
+    from riskunwind.market import GONE_DAYS
+    book, days = gone_book()
+    responses = check(book)
+    first_gone = days[3 + GONE_DAYS - 1]
+    [settle] = [r for r in responses if isinstance(r.exc, Delisted)]
+    assert (settle.exc.day, settle.exc.subject, settle.action) == (first_gone, "A", Action.SETTLE)
+    assert "booked as $800 cash" in settle.reason and "2020-02-05" in settle.reason
+    # while it might still come back: over the limit and untradeable --> escalated
+    waiting = [r for r in responses if days[3] <= r.exc.day < first_gone]
+    assert {type(r.exc) for r in waiting} == {SingleNameBreach, LiquidityBreach}
+    assert {r.action for r in waiting} == {Action.ESCALATE}
+    # once gone: no stock, no breach, no trade
+    after = [r for r in responses if r.exc.day >= first_gone and not isinstance(r.exc, Delisted)]
+    assert after == []
+    assert book.held(first_gone).to_dict() == {1: 0, 2: 10}
+    assert book.state.nav[days[-1]] == book.state.nav[days[0]]

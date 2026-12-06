@@ -85,6 +85,10 @@ class ModelIntegrityFault(RiskException):
     """A risk model's inputs can't be trusted: use a simpler measure, repairs that don't need the model go ahead"""
     pass # (ex: half the return history behind VaR is missing), subject = the model
 
+class Delisted(RiskException):
+    """A held stock stopped trading for good (bought out or failed): the position is over, nothing to trade"""
+    pass # value = last price, subject = ticker
+
 class Action(Enum):
     REPAIR = "repair"       # propose trades
     TIGHTEN = "tighten"     # stricter limits
@@ -92,6 +96,7 @@ class Action(Enum):
     FREEZE = "freeze"       # bad data: trade nothing that day
     NET = "net"             # offset by another breach, nothing left to fix
     COVERED = "covered"     # cleared by another breach's repair, no trade of its own
+    SETTLE = "settle"       # position gone: booked as cash at the last price, a person checks what was received
     FALLBACK = "fallback"   # model flagged: its number is replaced by a simpler measure
 
 @dataclass

@@ -81,7 +81,7 @@ def one_day_value(book, day, permnos) -> pd.Series:
 
 def measures(book, day, traded: pd.Series, limits, need: set) -> dict:
     """Every limit on `day` after `traded`: key -> (value, limit, is_floor)"""
-    shares = book.shares.add(traded, fill_value=0)
+    shares = book.held(day).add(traded, fill_value=0)
     w = weights_after(book, day, traded)
     prm = book.params
     out = {("name", p): (abs(x), limits.single_name, False) for p, x in w.items()}
@@ -133,7 +133,7 @@ def cvar_block(lp: LP, book, day, permnos, v, w) -> dict:
 def build_lp(book, day, traded: pd.Series, room: pd.Series, limits, need: set):
     """x (shares per stock) are the first columns -> (LP, permnos, $ traded per share as a fraction of NAV)"""
     prm = book.params
-    s = book.shares.add(traded, fill_value=0)
+    s = book.held(day).add(traded, fill_value=0)
     permnos, n = s.index, len(s)
     v = (book.market.prices.loc[day, permnos] / book.state.nav[day]).fillna(0).values  # weight per share
     sign, w = np.sign(s.values), s.values * v

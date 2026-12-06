@@ -8,6 +8,8 @@ Rule detectors and first handlers
   measured on the days that do have returns (FALLBACK); stock and sector repairs go ahead as usual
 - regime: the market HMM (hmm.py) moving up a state (calm -> volatile -> dangerous) raises RegimeChange
   --> propose tighter book-level limits (TIGHTEN), no trade; moves down raise nothing
+- gone stocks: the first day a held stock counts as gone (market.gone) raises Delisted --> SETTLE,
+  the position is cash from then on (state.py); until then it is a stock nobody can trade (liquidity)
 - secondary (book level): gross, net, expected shortfall, stress, cash buffer --> escalate for the solver (S4);
   drawdown --> stop loss: propose cutting gross by a third (TIGHTEN), the lower gross limit is then a breach of its own
 
@@ -38,7 +40,7 @@ from functools import partial
 import numpy as np
 import pandas as pd
 from riskunwind.config import Limits, Params
-from riskunwind.exceptions import (Action, DataFault, DrawdownBreach, GrossBreach, LiquidityBreach,
+from riskunwind.exceptions import (Action, DataFault, Delisted, DrawdownBreach, GrossBreach, LiquidityBreach,
                                    ModelIntegrityFault, NetBreach, Pipeline, RegimeChange, ReserveBreach, Response, SectorBreach, ShortfallBreach,
                                    SingleNameBreach, StressBreach, VarBreach, escalate)
 from riskunwind.hmm import regimes
@@ -82,6 +84,10 @@ class Book:
 
     def ticker(self, permno) -> str:
         return self.market.ticker[permno]
+
+    def held(self, day) -> pd.Series:
+        """Shares held on `day`: gone positions are 0 (settled as cash)"""
+        return self.shares.mask(self.market.gone.loc[day, self.shares.index], 0)
 
     def stress(self, day) -> pd.DataFrame:
         """Stress scenarios x held stocks on `day` (metrics.stress_shocks), kept after the first call"""
@@ -128,6 +134,12 @@ def bad_print(book: Book):
     for day, permno in over(z, JUMP_Z):
         yield DataFault(day, abs(z.at[day, permno]), JUMP_Z, book.ticker(permno))
 
+def delisted(book: Book):
+    gone = book.market.gone.loc[book.state.nav.index, book.shares.index]
+    first = gone & ~gone.shift(fill_value=False)
+    for day, permno in over(first.astype(float), 0.5):
+        yield Delisted(day, book.market.prices.at[day, permno], subject=book.ticker(permno))
+
 def regime(book: Book):
     states = regimes(book.market, book.state.nav.index[0])
     if states is None:  # not enough history before entry to fit
@@ -170,7 +182,7 @@ def reserve(book: Book):
     for day in cb.index[cb < limit]:
         yield ReserveBreach(day, cb[day], limit)
 
-DETECTORS = [bad_print, model_integrity, regime, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
+DETECTORS = [bad_print, model_integrity, delisted, regime, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
 
 def to_shares(book: Book, day, cut: pd.Series) -> pd.Series:
     """Weight to remove (signed like the position) -> shares to trade, rounded up"""
@@ -198,6 +210,14 @@ def trim_sector(book: Book, exc: SectorBreach) -> Response:
 
 def needs_solver(exc) -> Response:
     return escalate(exc, "no single-trade fix, needs the solver")
+
+def settle(book: Book, exc: Delisted) -> Response:
+    permno = book.permno[exc.subject]
+    cash = book.state.settled.at[exc.day, permno]
+    traded = book.market.traded.loc[:exc.day, permno]
+    last = traded[traded].index[-1]  # last real price up to today
+    return Response(exc, Action.SETTLE, f"{exc.subject} last traded {last.date()} at ${exc.value:,.2f}: position booked as "
+                                        f"${cash:,.0f} cash, check what was received (cash or the buyer's shares)")
 
 def tighten_for_regime(book: Book, exc: RegimeChange) -> Response:
     k, lim = REGIME_TIGHTEN[exc.subject.split(" -> ")[1]], book.limits
@@ -286,6 +306,7 @@ def rule_pipeline(book: Book) -> Pipeline:
     for kind in (GrossBreach, NetBreach, ShortfallBreach, StressBreach, ReserveBreach):
         p.register(kind, needs_solver)
     p.register(DrawdownBreach, partial(degross, book))
+    p.register(Delisted, partial(settle, book))
     p.register(RegimeChange, partial(tighten_for_regime, book))
     return p
 
