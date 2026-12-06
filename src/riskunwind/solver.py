@@ -2,25 +2,26 @@
 S4: one LP per day for what S3 could not fix (VaR, liquidity, repairs over capacity, secondary limits)
 - runs after S3 (correlate) and the freeze, only on days with an escalated limit breach
 - starts from the book after S3's trades, the solver only adds trades on top
-- stage 1: primary limits (stock, sector, VaR, liquidity) as close as possible (sum of excess / limit)
-- stage 2: same primary excess, secondary limits (gross, net, shortfall, stress, cash buffer) as close as possible
-- stage 3: same excess on both, least $ traded
-- cleared --> repair (one trade list per day, the other breaches it clears are COVERED)
-- still over --> escalate with what is left
+
+Working order:
+1. primary limits (stock, sector, VaR, liquidity) as close as possible (sum of excess / limit)
+2. same primary excess, secondary limits (gross, net, shortfall, stress, cash buffer) as close as possible
+3. same excess on both, least $ traded
+- cleared: repair (one trade list per day, the other breaches it clears are COVERED)
+- still over: escalate with what is left
 
 Assumptions:
 - Linear program (scipy linprog, HiGHS), shares are continuous then rounded up, capped at capacity
 - Reduce only: no new positions, no flips, a long can only be sold and a short only covered
 - Capacity: what is left of participation x ADV after S3's trades that day
-- VaR is not linear, so the LP limits CVaR (avg loss past the VaR cutoff, Rockafellar-Uryasev) instead;
-  CVaR >= VaR, so meeting it meets the VaR limit, maybe with a bit more trading than needed.
-  CVaR is also the expected shortfall, so the shortfall limit uses the same block
-- VaR, shortfall and cash buffer blocks only go in on days they are breached; stock, sector,
-  liquidity, gross, net and stress are always in (cheap, and keeps them from getting worse)
+- CVaR >= VaR, so meeting it meets the VaR limit, maybe with a bit more trading than needed, shortfall limit uses same block
+- VaR, shortfall and cash buffer blocks only go in on days they are breached
 - Liquidity: shares <= days_to_liquidate x participation x ADV; no ADV or no price --> left out (can't trade it)
 - Gross after a drawdown stop: the lowered limit from that day's GrossBreach
 - After rounding everything is re-measured; a limit that was fine before and is over after --> no trade that day
 - Frozen days (DataFault) are never solved; on a model fault day VaR and shortfall are left to a person
+
+Note: file description and assumptions are edited in conjunction with Claude Opus. 
 """
 from __future__ import annotations
 from dataclasses import replace
