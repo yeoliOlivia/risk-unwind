@@ -29,6 +29,7 @@ from riskunwind.exceptions import (Action, DataFault, LiquidityBreach, Pipeline,
 from riskunwind.market import MarketData
 from riskunwind.metrics import daily_capacity, daily_metrics, days_to_liquidate
 from riskunwind.correlate import correlate
+from riskunwind.solver import solve
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import daily_state
 
@@ -46,6 +47,7 @@ class Book:
         self.metrics = daily_metrics(portfolio, market, params)
         self.dtl = days_to_liquidate(portfolio, self.state, market, params)
         self.capacity = daily_capacity(portfolio, self.state, market, params)
+        self.adv = market.adv(params.adv_window)
         pos = portfolio.positions
         self.permno = pd.Series(pos["permno"].values, index=pos["ticker"])
         self.shares = pos.set_index("permno")["shares"]
@@ -146,12 +148,13 @@ def rule_pipeline(book: Book) -> Pipeline:
     p.register(LiquidityBreach, needs_solver)
     return p
 
-def check(book: Book, joint: bool = True) -> list[Response]:
+def check(book: Book, joint: bool = True, solver: bool = False) -> list[Response]:
     """
-    detect -> correlate (S3: net, contain, cap) -> freeze days with bad data
+    detect -> correlate (S3: net, contain, cap) -> freeze days with bad data -> solver (S4, optional)
     joint=False is the per-breach baseline: every breach handled on its own
     """
     p = rule_pipeline(book)
     found = p.detect(DETECTORS, book)
     responses = correlate(found, book, p.handle) if joint else [p.handle(e) for e in found]
-    return hold_frozen_days(responses)
+    responses = hold_frozen_days(responses)
+    return solve(responses, book) if solver else responses

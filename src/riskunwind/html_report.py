@@ -201,7 +201,7 @@ tr.more{{display:none}} body.all tr.more{{display:table-row}}
 .foot{{color:{MUTED};font-size:11px;margin-top:18px}}
 """
 
-# scenario report: how each scenario goes through the pipeline, per-breach baseline vs S3
+# scenario report: how each scenario goes through the pipeline, per-breach baseline vs S3 vs S3 + S4
 
 BEFORE, BASE, JOINT = "#9aa3ab", "#f47230", "#257de0"   # gray / orange / blue
 WINDOW = (40, 10)   # trading days shown before / after the graded day
@@ -318,17 +318,19 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
     from riskunwind.rules import Book, check
 
     summary, cards = "", ""
-    passed = {"base": 0, "joint": 0}
+    passed = {"base": 0, "joint": 0, "solved": 0}
     for s in built:
         faulted = s.market()
         book = Book(s.portfolio, faulted, s.limits)
-        base, joint = check(book, joint=False), check(book)
-        g_base, g_joint = sc.grade(s, base), sc.grade(s, joint)
+        base, joint, solved = check(book, joint=False), check(book), check(book, solver=True)
+        g_base, g_joint, g_solved = sc.grade(s, base), sc.grade(s, joint), sc.grade(s, solved)
         passed["base"] += g_base["passed"]
         passed["joint"] += g_joint["passed"]
+        passed["solved"] += g_solved["passed"]
         on_day = lambda rs: [r for r in rs if r.exc.day == s.day]
         t_base, t_joint = repairs(on_day(base)), repairs(on_day(joint))
         d_base, d_joint = dollars(t_base, faulted, s.day), dollars(t_joint, faulted, s.day)
+        d_solved = dollars(repairs(on_day(solved)), faulted, s.day)
 
         def verdict(g):
             cls = "pos" if g["passed"] else "neg"
@@ -336,12 +338,14 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
         summary += (f"<tr><td><a href='#s{s.number}'>{s.number}. {s.name.replace('_', ' ')}</a></td>"
                     f"<td>{s.expect_action}</td><td>{verdict(g_base)}</td><td class=n>{len(g_base['traded'])}</td>"
                     f"<td class=n>${d_base:,.0f}</td><td>{verdict(g_joint)}</td><td class=n>{len(g_joint['traded'])}</td>"
-                    f"<td class=n>${d_joint:,.0f}</td></tr>")
+                    f"<td class=n>${d_joint:,.0f}</td><td>{verdict(g_solved)}</td><td class=n>{len(g_solved['traded'])}</td>"
+                    f"<td class=n>${d_solved:,.0f}</td></tr>")
 
         # trace: every exception on the day, what each approach did with it
-        base_by = {}
-        for r in on_day(base):
-            base_by.setdefault((type(r.exc).__name__, r.exc.subject), []).append(r)
+        base_by, solved_by = {}, {}
+        for by, rs in ((base_by, base), (solved_by, solved)):
+            for r in on_day(rs):
+                by.setdefault((type(r.exc).__name__, r.exc.subject), []).append(r)
         rows, seen = "", []
         for r in on_day(joint):
             key = (type(r.exc).__name__, r.exc.subject)
@@ -358,7 +362,8 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
             cause = next((x.cause for x in group if x.cause is not None), None)
             cause_text = f"{type(cause).__name__} {cause.subject}" if cause is not None else ""
             rows += (f"<tr><td>{key[0]}</td><td>{key[1] or '-'}</td><td class=n>{measured}</td>"
-                     f"<td>{cell(base_by.get(key, []))}</td><td>{cell(group)}</td><td>{cause_text}</td></tr>")
+                     f"<td>{cell(base_by.get(key, []))}</td><td>{cell(group)}</td><td>{cell(solved_by.get(key, []))}</td>"
+                     f"<td>{cause_text}</td></tr>")
 
         after_base = weights_after(book, s.day, t_base)
         after_joint = weights_after(book, s.day, t_joint)
@@ -381,11 +386,12 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
 <div class="steps"><div><h3>1. Inject (S0)</h3><ul>{faults}</ul></div>
 <div><h3>2. Result</h3>Per-breach baseline {verdict(g_base)}: {len(g_base['traded'])} positions, ${d_base:,.0f}<br>
 S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
+<br>S3 + S4 {verdict(g_solved)}: {len(g_solved['traded'])} positions, ${d_solved:,.0f}
 {('<br>Missing: ' + ', '.join(g_joint['missing'])) if g_joint['missing'] else ''}</div></div>
 {f'<img src="{inj}" alt="Clean vs faulted data around the graded day">' if inj else ''}
-<h3>3. Detect, then handle (S2, S3)</h3>
+<h3>3. Detect, then handle (S2, S3, S4)</h3>
 <div class="scroll"><table class="grid"><tr><th>Exception</th><th>Subject</th><th class=n>Measured</th>
-<th>Per-breach baseline</th><th>S3</th><th>Linked to</th></tr>{rows}</table></div>
+<th>Per-breach baseline</th><th>S3</th><th>S3 + S4</th><th>Linked to</th></tr>{rows}</table></div>
 {f'<h3>4. Book after the proposed trades</h3>{out}' if out else ''}
 """
 
@@ -393,20 +399,21 @@ S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
     book_rows, curves = "", []
     for kind, pf in books.items():
         book = Book(pf, clean)
-        base, joint = check(book, joint=False), check(book)
+        base, joint, solved = check(book, joint=False), check(book), check(book, solver=True)
         daily = {}
-        for label, rs in (("base", base), ("joint", joint)):
+        for label, rs in (("base", base), ("joint", joint), ("solved", solved)):
             per_day = pd.Series(0.0, index=book.state.nav.index)
             for r in rs:
                 if r.action.value == "repair":
                     per_day[r.exc.day] += dollars(r.trades, clean, r.exc.day)
             daily[label] = per_day
         counts = pd.Series([r.action.value for r in joint]).value_counts()
-        b, j = daily["base"].sum(), daily["joint"].sum()
+        b, j, sv = daily["base"].sum(), daily["joint"].sum(), daily["solved"].sum()
+        left = sum(r.action.value == "escalate" for r in solved)
         book_rows += (f"<tr><td>{kind}</td><td class=n>${b / 1e6:,.1f}M</td><td class=n>${j / 1e6:,.1f}M</td>"
                       f"<td class=n>{(1 - j / b) if b else 0:.0%}</td>"
                       + "".join(f"<td class=n>{counts.get(a, 0):,}</td>" for a in ("repair", "net", "covered", "escalate", "freeze"))
-                      + "</tr>")
+                      + f"<td class=n>${sv / 1e6:,.1f}M</td><td class=n>{left:,}</td></tr>")
         curves.append((kind, daily["base"].cumsum() / 1e6, daily["joint"].cumsum() / 1e6))
     fig = Figure(figsize=(9.6, 2.6))
     axes = fig.subplots(1, len(curves), squeeze=False)[0]
@@ -429,20 +436,23 @@ S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
 <div class="crumb">Risk unwind · evaluation scenarios</div>
 <h1>{title_text}</h1>
 <div><span class="px">{passed['joint']} / {n}</span><span class="chg">pass with S3</span>
-<span class="chg lim">vs {passed['base']} / {n} per-breach</span></div>
+<span class="chg lim">vs {passed['base']} / {n} per-breach · {passed['solved']} / {n} with S3 + S4</span></div>
 <div class="asof">A scenario passes when every expected exception is raised on its day and no more than its max positions are traded.</div>
 <nav><a class="on" href="#top">Summary</a><a href="#s1">Scenarios</a><a href="#books">Whole period</a></nav>
 <div class="scroll"><table class="grid"><tr><th>Scenario</th><th>Expected</th><th>Per-breach</th><th class=n>Pos.</th>
-<th class=n>$ traded</th><th>S3</th><th class=n>Pos.</th><th class=n>$ traded</th></tr>{summary}</table></div>
+<th class=n>$ traded</th><th>S3</th><th class=n>Pos.</th><th class=n>$ traded</th><th>S3 + S4</th><th class=n>Pos.</th>
+<th class=n>$ traded</th></tr>{summary}</table></div>
 <div class="foot">Pipeline: S0 injects the fault · S2 monitors raise typed exceptions · S3 nets offsetting breaches,
-repairs stock then sector then VaR (re-measuring after each), caps trades at one day of volume · a bad price freezes the day.
+repairs stock then sector then VaR (re-measuring after each), caps trades at one day of volume · a bad price freezes the day
+· S4 runs one LP per day on what S3 escalated (check(book, solver=True)).
 "Per-breach" handles every exception on its own (check(book, joint=False)).</div>
 {cards}
 <h2 id="books">Whole Period, Clean Books</h2>
 <div class="asof">Every day's proposals summed. Proposals are never applied, so a breach that lasts 30 days is proposed 30 times:
 compare the two columns, not the totals to the book size.</div>
 <div class="scroll"><table class="grid"><tr><th>Book</th><th class=n>Per-breach $</th><th class=n>S3 $</th><th class=n>Less</th>
-<th class=n>Repair</th><th class=n>Net</th><th class=n>Covered</th><th class=n>Escalate</th><th class=n>Freeze</th></tr>{book_rows}</table></div>
+<th class=n>Repair</th><th class=n>Net</th><th class=n>Covered</th><th class=n>Escalate</th><th class=n>Freeze</th>
+<th class=n>S3 + S4 $</th><th class=n>S3 + S4 escalate</th></tr>{book_rows}</table></div>
 <img src="{to_png(fig)}" alt="Cumulative dollars of trades proposed, per-breach vs S3">
 </main></body></html>
 """
