@@ -134,7 +134,7 @@ def test_options_override(panel, built):
     _, books = built
     s = scenarios.build(2, panel, books, day="2020-03-02", target=0.09)
     assert s.day == pd.Timestamp("2020-03-02")
-    [exc] = raised_on_day(s)[1]
+    [exc] = [e for e in raised_on_day(s)[1] if type(e).__name__ == "SingleNameBreach"]
     assert exc.value == pytest.approx(0.09)
 
 def test_shock_hits_target_weights(built):

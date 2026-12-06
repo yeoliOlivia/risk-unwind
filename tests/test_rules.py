@@ -4,7 +4,7 @@ Testing the rule detectors and handlers
 import pandas as pd
 import pytest
 from riskunwind.config import Limits
-from riskunwind.exceptions import (Action, LiquidityBreach, SecondaryBreach, SectorBreach, SingleNameBreach,
+from riskunwind.exceptions import (Action, LiquidityBreach, RegimeChange, SecondaryBreach, SectorBreach, SingleNameBreach,
                                    VarBreach)
 from riskunwind.market import MarketData
 from riskunwind.portfolio import PORTFOLIO_COLS, Portfolio
@@ -47,7 +47,8 @@ def test_hand_worked_sector_trim():
 
 def test_baseline_is_clean(baseline, market):
     # primary limits only: the 2020 crash puts it in drawdown, a secondary breach (test_secondary.py)
-    assert [r for r in check(Book(baseline, market)) if not isinstance(r.exc, SecondaryBreach)] == []
+    # (and the market regime moves, test_hmm.py)
+    assert [r for r in check(Book(baseline, market)) if not isinstance(r.exc, (SecondaryBreach, RegimeChange))] == []
 
 def test_detects_every_breach_day(cascade, market):
     book = Book(cascade, market)
@@ -59,7 +60,7 @@ def test_repairs_clear_the_limit(cascade, market):
     book = Book(cascade, market)
     shares = cascade.positions.set_index("permno")["shares"]
     for r in check(book, joint=False):  # each handler on its own; joint repairs are in test_correlate.py
-        if isinstance(r.exc, SecondaryBreach):
+        if isinstance(r.exc, (SecondaryBreach, RegimeChange)):
             continue
         prices = market.prices.loc[r.exc.day]
         nav = book.state.nav[r.exc.day]

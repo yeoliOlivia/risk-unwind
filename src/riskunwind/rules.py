@@ -6,6 +6,8 @@ Rule detectors and first handlers
 - dispatch: any DataFault on a day freezes that day, every repair that day is held, no trades
 - model check: too many returns missing behind VaR (ModelIntegrityFault) --> VaR and shortfall are
   measured on the days that do have returns (FALLBACK); stock and sector repairs go ahead as usual
+- regime: the market HMM (hmm.py) moving up a state (calm -> volatile -> dangerous) raises RegimeChange
+  --> propose tighter book-level limits (TIGHTEN), no trade; moves down raise nothing
 - secondary (book level): gross, net, expected shortfall, stress, cash buffer --> escalate for the solver (S4);
   drawdown --> stop loss: propose cutting gross by a third (TIGHTEN), the lower gross limit is then a breach of its own
 
@@ -23,6 +25,7 @@ Assumptions:
   (a delisted stock has no price, so it does not count). Missing returns read as 0, so VaR looks too low
 - On a model fault day a VaR / shortfall breach goes to a person, not the solver (the solver would
   optimise against the same broken history)
+- Regime limits are a proposal for a person: later days are still checked against the normal limits
 - Drawdown can't be traded away (the loss already happened), so it shrinks the book instead (de-grossing);
   over drawdown_escalate it also goes to a person
 
@@ -36,8 +39,9 @@ import numpy as np
 import pandas as pd
 from riskunwind.config import Limits, Params
 from riskunwind.exceptions import (Action, DataFault, DrawdownBreach, GrossBreach, LiquidityBreach,
-                                   ModelIntegrityFault, NetBreach, Pipeline, ReserveBreach, Response, SectorBreach, ShortfallBreach,
+                                   ModelIntegrityFault, NetBreach, Pipeline, RegimeChange, ReserveBreach, Response, SectorBreach, ShortfallBreach,
                                    SingleNameBreach, StressBreach, VarBreach, escalate)
+from riskunwind.hmm import regimes
 from riskunwind.market import MarketData
 from riskunwind.metrics import (daily_capacity, daily_metrics, days_to_liquidate, fallback_risk, missing_returns,
                                 stress_shocks)
@@ -50,6 +54,7 @@ JUMP_Z = 10.0       # a 1-day return this many SDs out is a bad print, not a mov
 JUMP_WINDOW = 60    # days of history for that SD
 JUMP_MIN_DAYS = 20  # no check with less history
 VOLUME_CONFIRMS = 3.0  # a jump on this many x normal volume is real news, not a bad print
+REGIME_TIGHTEN = {"volatile": 0.85, "dangerous": 0.70}  # VaR, shortfall, stress and gross limits x this
 MODEL_MISSING = 0.10   # share of the VaR window's returns missing before the model is flagged
 
 class Book:
@@ -123,6 +128,14 @@ def bad_print(book: Book):
     for day, permno in over(z, JUMP_Z):
         yield DataFault(day, abs(z.at[day, permno]), JUMP_Z, book.ticker(permno))
 
+def regime(book: Book):
+    states = regimes(book.market, book.state.nav.index[0])
+    if states is None:  # not enough history before entry to fit
+        return
+    up = states[states["state"] > states["state"].shift(fill_value=states["state"].iloc[0])]
+    for day, row in up.iterrows():
+        yield RegimeChange(day, row["prob"], subject=f"{row['before']} -> {row['name']}")
+
 # secondary
 
 def gross(book: Book):
@@ -157,7 +170,7 @@ def reserve(book: Book):
     for day in cb.index[cb < limit]:
         yield ReserveBreach(day, cb[day], limit)
 
-DETECTORS = [bad_print, model_integrity, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
+DETECTORS = [bad_print, model_integrity, regime, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
 
 def to_shares(book: Book, day, cut: pd.Series) -> pd.Series:
     """Weight to remove (signed like the position) -> shares to trade, rounded up"""
@@ -185,6 +198,12 @@ def trim_sector(book: Book, exc: SectorBreach) -> Response:
 
 def needs_solver(exc) -> Response:
     return escalate(exc, "no single-trade fix, needs the solver")
+
+def tighten_for_regime(book: Book, exc: RegimeChange) -> Response:
+    k, lim = REGIME_TIGHTEN[exc.subject.split(" -> ")[1]], book.limits
+    tighter = replace(lim, var=lim.var * k, shortfall=lim.shortfall * k, stress=lim.stress * k, gross=lim.gross * k)
+    return Response(exc, Action.TIGHTEN, f"market went {exc.subject}: propose limits x{k:.2f} (VaR {lim.var:.1%} -> "
+                                         f"{tighter.var:.1%}, gross {lim.gross:.0%} -> {tighter.gross:.0%})", limits=tighter)
 
 def degross(book: Book, exc: DrawdownBreach) -> Response:
     g = book.metrics.at[exc.day, "gross"]
@@ -267,6 +286,7 @@ def rule_pipeline(book: Book) -> Pipeline:
     for kind in (GrossBreach, NetBreach, ShortfallBreach, StressBreach, ReserveBreach):
         p.register(kind, needs_solver)
     p.register(DrawdownBreach, partial(degross, book))
+    p.register(RegimeChange, partial(tighten_for_regime, book))
     return p
 
 def check(book: Book, joint: bool = True, solver: bool = False, days=None) -> list[Response]:

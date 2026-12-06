@@ -2,7 +2,7 @@
 
 Typed exception handling for portfolio risk management (CPSC 4900 senior project). See `proposal.tex` for the full plan.
 
-So far I have the data pull, portfolio state, risk metrics, reports, the exception framework, limit rules, S3 (net, contain, cap), an S4 LP solver for what S3 escalates, and secondary (book-level) limits: gross, net, expected shortfall, stress tests, drawdown, cash buffer.
+So far I have the data pull, portfolio state, risk metrics, reports, the exception framework, limit rules, a market regime detector (HMM), S3 (net, contain, cap), an S4 LP solver for what S3 escalates, and secondary (book-level) limits: gross, net, expected shortfall, stress tests, drawdown, cash buffer.
 
 ## Setup
 
@@ -46,6 +46,7 @@ All in `src/riskunwind/` unless noted.
 | `faults.py` | S0 fault injection: price shocks, bad ticks, frozen prices, cut feeds, missing returns, volume droughts |
 | `scenarios.py` | the 12 evaluation scenarios, each a portfolio + faulted panel + the expected answer |
 | `correlate.py` | S3: nets offsetting breaches, lets a stock trim cover its sector and VaR breaches, caps trades at one day of market capacity |
+| `hmm.py` | regime detector: 3-state hidden Markov model of the market (calm, volatile, dangerous), own Baum-Welch fit, state each day from past data only |
 | `rules.py` | limit checks; trims stocks and sectors, escalates VaR, liquidity and the secondary limits; drawdown stop cuts the gross limit; bad-price check (DataFault) freezes the day; missing-return check (ModelIntegrityFault) falls back on VaR |
 | `solver.py` | S4: one LP per day (scipy, HiGHS) on what S3 escalated: VaR, liquidity, repairs over capacity; turn on with `check(book, solver=True)` |
 | `config.py` | limits, parameters, SIC to sector mapping (limits are placeholders for now) |
@@ -75,6 +76,8 @@ All in `src/riskunwind/` unless noted.
 | Drawdown | 5% down from the peak = stop: propose cutting gross by a third, the solver trades to it; 10% also goes to a person. A loss can't be traded away, so it shrinks the book |
 | Cash buffer | (free cash + longs sellable in 1 day) / NAV; short proceeds are collateral, not free cash |
 | Model fault | over 10% of the returns behind VaR missing for stocks that had a price = ModelIntegrityFault; VaR and shortfall fall back to the days that have returns (missing ones would read as 0 and hide risk); stock and sector repairs still go ahead; a VaR breach that day goes to a person, not the solver |
+| Regime | market = average stock return + its 20-day SD; HMM first fit on 250 days, refit every quarter on all days so far; a state is volatile / dangerous only if its volatility is 1.5x / 2.5x the calmest state's; a move up needs 3 days in a row and raises RegimeChange |
+| Regime response | propose VaR, shortfall, stress and gross limits x0.85 (volatile) or x0.70 (dangerous); a proposal for a person, later days are still checked on the normal limits; moves down raise nothing |
 | Bad price | return over 10 SDs of its last 60 days, on under 3x normal volume; any one freezes all trades that day |
 | Faults | applied to the raw panel before `MarketData`; price faults scale `ret` too, so they never look like splits |
 | Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data); 9-12 plant a secondary breach with a tighter limit and fail if it is left escalated |
