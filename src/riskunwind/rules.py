@@ -4,6 +4,8 @@ Rule detectors and first handlers
 - handlers: trim a stock or sector back to its limit, VaR and liquidity escalate
 - data check: a held stock's return far outside its own history is a bad print (DataFault)
 - dispatch: any DataFault on a day freezes that day, every repair that day is held, no trades
+- model check: too many returns missing behind VaR (ModelIntegrityFault) --> VaR and shortfall are
+  measured on the days that do have returns (FALLBACK); stock and sector repairs go ahead as usual
 - secondary (book level): gross, net, expected shortfall, stress, cash buffer --> escalate for the solver (S4);
   drawdown --> stop loss: propose cutting gross by a third (TIGHTEN), the lower gross limit is then a breach of its own
 
@@ -17,6 +19,10 @@ Assumptions:
   trade heavily (GFC: 4-34x normal volume on the 5 such days in the books), a bad print does not
 - A freeze covers the whole book for that day, not only the bad stock (weights, NAV and VaR
   all use every price, so one bad price makes every number that day unreliable)
+- Model fault = over MODEL_MISSING of the VaR window's returns missing for stocks that had a price
+  (a delisted stock has no price, so it does not count). Missing returns read as 0, so VaR looks too low
+- On a model fault day a VaR / shortfall breach goes to a person, not the solver (the solver would
+  optimise against the same broken history)
 - Drawdown can't be traded away (the loss already happened), so it shrinks the book instead (de-grossing);
   over drawdown_escalate it also goes to a person
 
@@ -29,12 +35,13 @@ from functools import partial
 import numpy as np
 import pandas as pd
 from riskunwind.config import Limits, Params
-from riskunwind.exceptions import (Action, DataFault, DrawdownBreach, GrossBreach, LiquidityBreach, NetBreach,
-                                   Pipeline, ReserveBreach, Response, SectorBreach, ShortfallBreach,
+from riskunwind.exceptions import (Action, DataFault, DrawdownBreach, GrossBreach, LiquidityBreach,
+                                   ModelIntegrityFault, NetBreach, Pipeline, ReserveBreach, Response, SectorBreach, ShortfallBreach,
                                    SingleNameBreach, StressBreach, VarBreach, escalate)
 from riskunwind.market import MarketData
-from riskunwind.metrics import daily_capacity, daily_metrics, days_to_liquidate, stress_shocks
-from riskunwind.correlate import correlate
+from riskunwind.metrics import (daily_capacity, daily_metrics, days_to_liquidate, fallback_risk, missing_returns,
+                                stress_shocks)
+from riskunwind.correlate import correlate, weights_after
 from riskunwind.solver import solve
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import daily_state
@@ -43,6 +50,7 @@ JUMP_Z = 10.0       # a 1-day return this many SDs out is a bad print, not a mov
 JUMP_WINDOW = 60    # days of history for that SD
 JUMP_MIN_DAYS = 20  # no check with less history
 VOLUME_CONFIRMS = 3.0  # a jump on this many x normal volume is real news, not a bad print
+MODEL_MISSING = 0.10   # share of the VaR window's returns missing before the model is flagged
 
 class Book:
     """Portfolio plus everything the rules need, computed once"""
@@ -60,6 +68,12 @@ class Book:
         self.sector = market.sector.reindex(self.state.weights.columns).fillna("Unknown")
 
         self._stress = {}
+        # model fault days: VaR and shortfall there come from the days that have returns
+        gone = missing_returns(self.shares.index, market, self.state.nav.index, params)
+        self.model_faults = gone[gone > MODEL_MISSING]
+        self.risk = self.metrics[["var", "expected_shortfall"]].copy()
+        for day in self.model_faults.index:
+            self.risk.loc[day] = fallback_risk(day, self.state.weights.loc[day], market, params)[:2]
 
     def ticker(self, permno) -> str:
         return self.market.ticker[permno]
@@ -85,8 +99,12 @@ def sector(book: Book):
     for day, name in over(sw, limit):
         yield SectorBreach(day, abs(sw.at[day, name]), limit, name)
 
+def model_integrity(book: Book):
+    for day, share in book.model_faults.items():
+        yield ModelIntegrityFault(day, share, MODEL_MISSING, "VaR")
+
 def var(book: Book):
-    v, limit = book.metrics["var"], book.limits.var
+    v, limit = book.risk["var"], book.limits.var
     for day in v.index[v > limit]:
         yield VarBreach(day, v[day], limit)
 
@@ -118,7 +136,7 @@ def net_exposure(book: Book):
         yield NetBreach(day, n[day], lim.net_max if n[day] > lim.net_max else lim.net_min)
 
 def shortfall(book: Book):
-    es, limit = book.metrics["expected_shortfall"], book.limits.shortfall
+    es, limit = book.risk["expected_shortfall"], book.limits.shortfall
     for day in es.index[es > limit]:
         yield ShortfallBreach(day, es[day], limit)
 
@@ -139,7 +157,7 @@ def reserve(book: Book):
     for day in cb.index[cb < limit]:
         yield ReserveBreach(day, cb[day], limit)
 
-DETECTORS = [bad_print, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
+DETECTORS = [bad_print, model_integrity, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
 
 def to_shares(book: Book, day, cut: pd.Series) -> pd.Series:
     """Weight to remove (signed like the position) -> shares to trade, rounded up"""
@@ -187,6 +205,38 @@ def drawdown_stops(book: Book, responses: list[Response]) -> list[Response]:
                 out.append(escalate(r.exc, f"drawdown over {book.limits.drawdown_escalate:.0%}, needs a person"))
     return out
 
+def fall_back(book: Book, exc: ModelIntegrityFault) -> Response:
+    v, raw = book.risk.at[exc.day, "var"], book.metrics.at[exc.day, "var"]
+    if np.isnan(v):
+        return escalate(exc, f"{exc.value:.0%} of the returns behind VaR are missing and too few days are left to fall back on")
+    return Response(exc, Action.FALLBACK, f"{exc.value:.0%} of the returns behind VaR are missing: VaR on the days with "
+                                          f"data is {v:.2%} (model said {raw:.2%}), limit {book.limits.var:.0%}")
+
+def model_fault_days(book: Book, responses: list[Response]) -> list[Response]:
+    """
+    VaR / shortfall breaches on a model fault day: re-measured on the fallback after the day's repairs
+    still over --> a person, with the fault as the cause (S3 re-measures with the flagged model)
+    """
+    faults = {r.exc.day: r.exc for r in responses if isinstance(r.exc, ModelIntegrityFault)}
+    out = []
+    for r in responses:
+        e = r.exc
+        if isinstance(e, (VarBreach, ShortfallBreach)) and e.day in faults and r.action is not Action.FREEZE:
+            traded = pd.Series(dtype=float)
+            for x in responses:
+                if x.exc.day == e.day and x.action is Action.REPAIR:
+                    traded = traded.add(x.trades, fill_value=0)
+            left = fallback_risk(e.day, weights_after(book, e.day, traded), book.market, book.params)[isinstance(e, ShortfallBreach)]
+            e = replace(e, value=left)
+            if left <= e.limit:
+                r = Response(e, Action.COVERED, f"cleared by the day's repairs, measured on the fallback: "
+                                                f"{left:.4g} vs limit {e.limit:.4g}", cause=faults[e.day])
+            else:
+                r = Response(e, Action.ESCALATE, "measured on the fallback, the model is flagged: needs a person",
+                             cause=faults[e.day])
+        out.append(r)
+    return out
+
 def quarantine(exc: DataFault) -> Response:
     return Response(exc, Action.FREEZE, f"quarantine {exc.subject} price, trade nothing on {exc.day.date()}")
 
@@ -209,6 +259,7 @@ def hold_frozen_days(responses: list[Response]) -> list[Response]:
 def rule_pipeline(book: Book) -> Pipeline:
     p = Pipeline()
     p.register(DataFault, quarantine)
+    p.register(ModelIntegrityFault, partial(fall_back, book))
     p.register(SingleNameBreach, partial(trim_name, book))
     p.register(SectorBreach, partial(trim_sector, book))
     p.register(VarBreach, needs_solver)
@@ -227,5 +278,5 @@ def check(book: Book, joint: bool = True, solver: bool = False, days=None) -> li
     p = rule_pipeline(book)
     found = p.detect(DETECTORS, book)
     responses = correlate(found, book, p.handle) if joint else [p.handle(e) for e in found]
-    responses = drawdown_stops(book, hold_frozen_days(responses))
+    responses = drawdown_stops(book, model_fault_days(book, hold_frozen_days(responses)))
     return solve(responses, book, days) if solver else responses

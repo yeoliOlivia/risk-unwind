@@ -5,6 +5,8 @@ import math
 import pandas as pd
 import pytest
 from riskunwind import builders, scenarios
+from riskunwind.config import Limits
+from riskunwind.exceptions import Action, ModelIntegrityFault, VarBreach
 from riskunwind.faults import (FeedOutage, FrozenPrice, PriceShock, PriceSpike, ReturnOutage, VolumeShock,
                                fault_from_dict, inject)
 from riskunwind.market import MarketData
@@ -163,7 +165,9 @@ def test_cascade_and_model_fault_share_the_breach(built):
     found, _ = built
     for n in (4, 8):
         _, raised = raised_on_day(found[n])
-        assert sorted(type(e).__name__ for e in raised) == ["SectorBreach", "SingleNameBreach"]
+        names = sorted(type(e).__name__ for e in raised)
+        assert [x for x in names if x != "ModelIntegrityFault"] == ["SectorBreach", "SingleNameBreach"]
+        assert ("ModelIntegrityFault" in names) == (n == 8)
 
 def test_model_fault_understates_var(built):
     found = built[0]
@@ -171,6 +175,30 @@ def test_model_fault_understates_var(built):
     faulted = Book(found[8].portfolio, found[8].market()).metrics.at[found[8].day, "var"]
     assert faulted < clean
     assert found[8].truth["missing_return_days"] == scenarios.OUTAGE_DAYS
+
+def test_model_fault_flagged_and_falls_back(built):
+    # scenario 8: VaR flagged, measured on the days with data, the stock trim still goes ahead (1 trade)
+    s = built[0][8]
+    book = Book(s.portfolio, s.market(), s.limits)
+    on_day = [r for r in check(book) if r.exc.day == s.day]
+    [fault] = [r for r in on_day if isinstance(r.exc, ModelIntegrityFault)]
+    assert fault.action is Action.FALLBACK and fault.exc.subject == "VaR"
+    assert fault.exc.value == pytest.approx(scenarios.OUTAGE_DAYS / book.params.var_window, abs=0.02)
+    # fallback sees the risk the zeros hid
+    assert book.risk.at[s.day, "var"] > book.metrics.at[s.day, "var"]
+    clean = Book(built[0][4].portfolio, built[0][4].market())
+    assert clean.model_faults.empty and clean.risk["var"].equals(clean.metrics["var"])
+    g = scenarios.grade(s, check(book))
+    assert g["passed"] and len(g["traded"]) == 1
+
+def test_var_breach_on_a_model_fault_day_goes_to_a_person(built):
+    s = built[0][8]
+    book = Book(s.portfolio, s.market(), Limits(var=0.001))  # everything breaches VaR
+    on_day = [r for r in check(book, solver=True, days=[s.day]) if r.exc.day == s.day]
+    [var] = [r for r in on_day if isinstance(r.exc, VarBreach)]
+    assert var.action is Action.ESCALATE and isinstance(var.cause, ModelIntegrityFault)
+    # after the stock trim, on the fallback: under the untrimmed fallback, over what the flagged model says
+    assert book.metrics.at[s.day, "var"] < var.exc.value < book.risk.at[s.day, "var"]
 
 def test_corrupt_feed_hides_a_genuine_breach_among_fakes(panel, built):
     s = built[0][1]
@@ -254,7 +282,7 @@ def test_s3_passes_what_the_per_breach_baseline_cannot(built):
             if scenarios.grade(s, check(book, joint=joint))["passed"]:
                 passed[joint].add(n)
     assert passed[False] == {1, 2, 3, 6}
-    assert passed[True] == {1, 2, 3, 4, 5, 6, 7}  # 8 needs ModelIntegrityFault, 9-12 need the solver
+    assert passed[True] == {1, 2, 3, 4, 5, 6, 7, 8}  # 9-12 need the solver
 
 def test_solver_passes_the_secondary_scenarios(built):
     found, _ = built

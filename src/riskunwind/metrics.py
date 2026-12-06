@@ -5,13 +5,14 @@ Daily risk metrics from DailyState
 
 Assumptions:
 - VaR, shortfall, volatility: historical, today's weights on past returns
-- Missing returns count as 0
+- Missing returns count as 0 (rules.model_integrity flags the days where that is too many)
 - Liquidity: can trade `participation` of ADV per day; inf on days with no price
 - Cash buffer: free cash (cash not backing shorts) + longs sellable in 1 day
 - Stress: market -/+ shock, each sector's worst / best day and the worst whole-book day in the VaR window
 """
 
 from __future__ import annotations
+from dataclasses import replace
 import numpy as np
 import pandas as pd
 from riskunwind.config import Params
@@ -32,6 +33,19 @@ def risk_on(day, weights: pd.Series, market: MarketData, params: Params = Params
     cutoff = pnl.quantile(1 - params.var_confidence)
     # VaR = loss at the cutoff, shortfall = avg loss beyond it
     return [-cutoff, -pnl[pnl <= cutoff].mean(), pnl.std()]
+
+def missing_returns(held, market: MarketData, days, params: Params = Params()) -> pd.Series:
+    """Share of the VaR window's returns that are missing while the stock had a price, per day"""
+    gone = market.returns[held].isna() & market.traded[held]
+    gone.iloc[0] = False  # no return on the first day of the data
+    return gone.mean(axis=1).rolling(params.var_window, min_periods=1).mean().loc[days]
+
+def fallback_risk(day, weights: pd.Series, market: MarketData, params: Params = Params()) -> list[float]:
+    """risk_on, but only over the days of the window that have returns (fewer days, no fake zeros)"""
+    returns = market.returns[weights.index]
+    past = returns.loc[:day].tail(params.var_window)
+    have = past[past.isna().mean(axis=1) < 0.5].fillna(0.0)
+    return risk_on(day, weights, market, replace(params, var_window=len(have)), have) if len(have) else [np.nan] * 3
 
 def historical_risk(state: DailyState, market: MarketData, params: Params = Params()) -> pd.DataFrame:
     """VaR, expected shortfall and volatility, all 1-day and as a fraction of NAV"""

@@ -81,6 +81,10 @@ class DataFault(RiskException):
     """Input data can't be trusted: quarantine it, trade nothing that day"""
     pass # (ex: a bad price print)
 
+class ModelIntegrityFault(RiskException):
+    """A risk model's inputs can't be trusted: use a simpler measure, repairs that don't need the model go ahead"""
+    pass # (ex: half the return history behind VaR is missing), subject = the model
+
 class Action(Enum):
     REPAIR = "repair"       # propose trades
     TIGHTEN = "tighten"     # stricter limits
@@ -88,6 +92,7 @@ class Action(Enum):
     FREEZE = "freeze"       # bad data: trade nothing that day
     NET = "net"             # offset by another breach, nothing left to fix
     COVERED = "covered"     # cleared by another breach's repair, no trade of its own
+    FALLBACK = "fallback"   # model flagged: its number is replaced by a simpler measure
 
 @dataclass
 class Response:

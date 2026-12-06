@@ -20,7 +20,7 @@ Assumptions:
 - Liquidity: shares <= days_to_liquidate x participation x ADV; no ADV or no price --> left out (can't trade it)
 - Gross after a drawdown stop: the lowered limit from that day's GrossBreach
 - After rounding everything is re-measured; a limit that was fine before and is over after --> no trade that day
-- Frozen days (DataFault) are never solved
+- Frozen days (DataFault) are never solved; on a model fault day VaR and shortfall are left to a person
 """
 from __future__ import annotations
 from dataclasses import replace
@@ -28,8 +28,9 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import linprog
 from riskunwind.correlate import weights_after
-from riskunwind.exceptions import (Action, GrossBreach, LiquidityBreach, NetBreach, ReserveBreach, Response,
-                                   SectorBreach, ShortfallBreach, SingleNameBreach, StressBreach, VarBreach)
+from riskunwind.exceptions import (Action, GrossBreach, LiquidityBreach, ModelIntegrityFault, NetBreach,
+                                   ReserveBreach, Response, SectorBreach, ShortfallBreach, SingleNameBreach,
+                                   StressBreach, VarBreach)
 from riskunwind.metrics import risk_on
 
 PRIMARY = (SingleNameBreach, SectorBreach, VarBreach, LiquidityBreach)
@@ -206,8 +207,11 @@ def solve_day(book, day, traded: pd.Series, room: pd.Series, limits, need: set) 
 def solve(responses: list[Response], book, days=None) -> list[Response]:
     """S3's responses with every solvable escalation handed to the LP, same order (days: only solve these)"""
     frozen = {r.exc.day for r in responses if r.action is Action.FREEZE}
+    flagged = {r.exc.day for r in responses if isinstance(r.exc, ModelIntegrityFault)}
     stuck = {}
     for i, r in enumerate(responses):
+        if isinstance(r.exc, (VarBreach, ShortfallBreach)) and r.exc.day in flagged:
+            continue  # the LP would use the same broken return history
         if r.action is Action.ESCALATE and isinstance(r.exc, PRIMARY + SECONDARY) and r.exc.day not in frozen:
             stuck.setdefault(r.exc.day, []).append(i)
     out = {}

@@ -23,7 +23,7 @@ Assumptions:
 - Target stocks are held, priced on the day (not stale) and under the limit before the fault
 - Price shocks are sized on the clean data so the target weight is hit exactly on the day,
   and spread over RAMP_DAYS so the data check (rules.bad_print) does not mistake them for bad data
-- expect_raised uses exception names; ModelIntegrityFault is not in exceptions.py yet
+- expect_raised uses exception names
 - grade(): passes when every expected exception is raised on the day and no more than
   max_trades positions are traded that day
 - Scenario 4 has no region level: the data is US-only, so the cascade is stock inside sector

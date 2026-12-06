@@ -46,7 +46,7 @@ All in `src/riskunwind/` unless noted.
 | `faults.py` | S0 fault injection: price shocks, bad ticks, frozen prices, cut feeds, missing returns, volume droughts |
 | `scenarios.py` | the 12 evaluation scenarios, each a portfolio + faulted panel + the expected answer |
 | `correlate.py` | S3: nets offsetting breaches, lets a stock trim cover its sector and VaR breaches, caps trades at one day of market capacity |
-| `rules.py` | limit checks; trims stocks and sectors, escalates VaR, liquidity and the secondary limits; drawdown stop cuts the gross limit; bad-price check (DataFault) freezes the day |
+| `rules.py` | limit checks; trims stocks and sectors, escalates VaR, liquidity and the secondary limits; drawdown stop cuts the gross limit; bad-price check (DataFault) freezes the day; missing-return check (ModelIntegrityFault) falls back on VaR |
 | `solver.py` | S4: one LP per day (scipy, HiGHS) on what S3 escalated: VaR, liquidity, repairs over capacity; turn on with `check(book, solver=True)` |
 | `config.py` | limits, parameters, SIC to sector mapping (limits are placeholders for now) |
 | `builds/` | scripts to run everything |
@@ -74,6 +74,7 @@ All in `src/riskunwind/` unless noted.
 | Stress tests | market -/+10%, each sector's worst and best day, and the worst whole-book day, all from the VaR window |
 | Drawdown | 5% down from the peak = stop: propose cutting gross by a third, the solver trades to it; 10% also goes to a person. A loss can't be traded away, so it shrinks the book |
 | Cash buffer | (free cash + longs sellable in 1 day) / NAV; short proceeds are collateral, not free cash |
+| Model fault | over 10% of the returns behind VaR missing for stocks that had a price = ModelIntegrityFault; VaR and shortfall fall back to the days that have returns (missing ones would read as 0 and hide risk); stock and sector repairs still go ahead; a VaR breach that day goes to a person, not the solver |
 | Bad price | return over 10 SDs of its last 60 days, on under 3x normal volume; any one freezes all trades that day |
 | Faults | applied to the raw panel before `MarketData`; price faults scale `ret` too, so they never look like splits |
 | Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data); 9-12 plant a secondary breach with a tighter limit and fail if it is left escalated |
