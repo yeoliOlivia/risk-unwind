@@ -9,7 +9,7 @@ Assumptions:
 - Trade at that day's close, selling turns stock into cash, so NAV is unchanged
 - Shares rounded up so the trade clears the limit
 - Sector trim only touches the side driving it (longs if net long), in proportion to size
-- Each proposal fixes its own breach only, a stock and sector trim on the same day can overlap
+- Handlers fix their own breach only; correlate.py (S3) stops same-day repairs from overlapping
 - Bad print = |return| > JUMP_Z x SD of the previous JUMP_WINDOW days' returns, on volume under
   VOLUME_CONFIRMS x the previous 20-day average; only held stocks. Real crashes and jumps
   trade heavily (GFC: 4-34x normal volume on the 5 such days in the books), a bad print does not
@@ -27,8 +27,8 @@ from riskunwind.config import Limits, Params
 from riskunwind.exceptions import (Action, DataFault, LiquidityBreach, Pipeline, Response, SectorBreach,
                                    SingleNameBreach, VarBreach, escalate)
 from riskunwind.market import MarketData
-from riskunwind.metrics import daily_metrics, days_to_liquidate
-from riskunwind.netting import net
+from riskunwind.metrics import daily_capacity, daily_metrics, days_to_liquidate
+from riskunwind.correlate import correlate
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import daily_state
 
@@ -41,12 +41,14 @@ class Book:
     """Portfolio plus everything the rules need, computed once"""
     def __init__(self, portfolio: Portfolio, market: MarketData,
                  limits: Limits = Limits(), params: Params = Params()):
-        self.portfolio, self.market, self.limits = portfolio, market, limits
+        self.portfolio, self.market, self.limits, self.params = portfolio, market, limits, params
         self.state = daily_state(portfolio, market)
         self.metrics = daily_metrics(portfolio, market, params)
         self.dtl = days_to_liquidate(portfolio, self.state, market, params)
+        self.capacity = daily_capacity(portfolio, self.state, market, params)
         pos = portfolio.positions
         self.permno = pd.Series(pos["permno"].values, index=pos["ticker"])
+        self.shares = pos.set_index("permno")["shares"]
         self.sector = market.sector.reindex(self.state.weights.columns).fillna("Unknown")
 
     def ticker(self, permno) -> str:
@@ -108,7 +110,8 @@ def trim_sector(book: Book, exc: SectorBreach) -> Response:
     in_sector = w[book.sector == exc.subject]
     net = in_sector.sum()
     side = in_sector[np.sign(in_sector) == np.sign(net)]
-    cut = (abs(net) - exc.limit) * side / abs(side.sum())
+    # exc.value, not |net|: S3 lowers it when a stock trim already did part of the job
+    cut = (exc.value - exc.limit) * side / abs(side.sum())
     return Response(exc, Action.REPAIR, f"trim {exc.subject} to {exc.limit:.0%}",
                     trades=to_shares(book, exc.day, cut))
 
@@ -119,14 +122,17 @@ def quarantine(exc: DataFault) -> Response:
     return Response(exc, Action.FREEZE, f"quarantine {exc.subject} price, trade nothing on {exc.day.date()}")
 
 def hold_frozen_days(responses: list[Response]) -> list[Response]:
-    """Repairs on a day with a DataFault become holds: never trade on bad data"""
+    """
+    Repairs on a day with a DataFault become holds: never trade on bad data
+    netted / covered breaches are held too, their numbers came from the same bad day
+    """
     frozen = {}
     for r in responses:
         if r.action is Action.FREEZE:
             frozen.setdefault(r.exc.day, r.exc.subject)
     out = []
     for r in responses:
-        if r.action is Action.REPAIR and r.exc.day in frozen:
+        if r.action in (Action.REPAIR, Action.NET, Action.COVERED) and r.exc.day in frozen:
             r = Response(r.exc, Action.FREEZE, f"held, bad data on {frozen[r.exc.day]}: {r.reason}")
         out.append(r)
     return out
@@ -140,14 +146,12 @@ def rule_pipeline(book: Book) -> Pipeline:
     p.register(LiquidityBreach, needs_solver)
     return p
 
-def check(book: Book, netting: bool = True) -> list[Response]:
+def check(book: Book, joint: bool = True) -> list[Response]:
     """
-    detect -> net (S3) -> handle -> freeze days with bad data
-    netting=False is the per-breach baseline: every breach handled on its own
+    detect -> correlate (S3: net, contain, cap) -> freeze days with bad data
+    joint=False is the per-breach baseline: every breach handled on its own
     """
     p = rule_pipeline(book)
     found = p.detect(DETECTORS, book)
-    netted = []
-    if netting:
-        found, netted = net(found, book)
-    return hold_frozen_days([p.handle(e) for e in found] + netted)
+    responses = correlate(found, book, p.handle) if joint else [p.handle(e) for e in found]
+    return hold_frozen_days(responses)

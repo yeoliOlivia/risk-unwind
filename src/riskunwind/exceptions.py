@@ -68,6 +68,7 @@ class Action(Enum):
     ESCALATE = "escalate"   # hand to a person
     FREEZE = "freeze"       # bad data: trade nothing that day
     NET = "net"             # offset by another breach, nothing left to fix
+    COVERED = "covered"     # cleared by another breach's repair, no trade of its own
 
 @dataclass
 class Response:
@@ -76,6 +77,7 @@ class Response:
     reason: str = ""
     trades: pd.Series | None = None     # permno => shares to trade
     limits: Limits | None = None
+    cause: RiskException | None = None  # the exception behind this response (S3 causal link)
 
 Handler = Callable[[RiskException], Response]
 Detector = Callable[..., Iterable[RiskException]]

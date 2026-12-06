@@ -200,3 +200,259 @@ tr.more{{display:none}} body.all tr.more{{display:table-row}}
 #more:hover{{background:{INK};color:#fff}}
 .foot{{color:{MUTED};font-size:11px;margin-top:18px}}
 """
+
+# scenario report: how each scenario goes through the pipeline, per-breach baseline vs S3
+
+BEFORE, BASE, JOINT = "#9aa3ab", "#f47230", "#257de0"   # gray / orange / blue
+WINDOW = (40, 10)   # trading days shown before / after the graded day
+
+def repairs(responses) -> pd.Series:
+    """permno -> total shares traded by the REPAIR responses"""
+    total = pd.Series(dtype=float)
+    for r in responses:
+        if r.action.value == "repair":
+            total = total.add(r.trades, fill_value=0)
+    return total[total != 0]
+
+def dollars(trades: pd.Series, market: MarketData, day) -> float:
+    return float((trades.abs() * market.prices.loc[day, trades.index]).sum()) if len(trades) else 0.0
+
+def trade_text(trades: pd.Series | None, market: MarketData) -> str:
+    if trades is None or not len(trades):
+        return ""
+    return ", ".join(f"{'buy' if n > 0 else 'sell'} {abs(int(n)):,} {market.ticker[p]}" for p, n in trades.items())
+
+def window_index(index: pd.DatetimeIndex, day) -> pd.DatetimeIndex:
+    i = index.get_loc(day)
+    return index[max(0, i - WINDOW[0]): i + WINDOW[1] + 1]
+
+def small_axes(ax, yfmt, label: str) -> None:
+    flat_axes(ax, yfmt)
+    ax.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=0, interval=3))
+    ax.set_title(label, loc="left", fontsize=9, color=INK, fontweight="bold")
+
+def injection_chart(s, clean: MarketData, faulted: MarketData, book) -> str | None:
+    """What the fault did: clean vs faulted price, average volume or VaR around the graded day"""
+    panels = []
+    for f in s.faults:
+        kind = type(f).__name__
+        if kind in ("PriceShock", "PriceSpike", "FrozenPrice"):
+            p = f.permno
+            panels.append((f"{clean.ticker[p]} price ({kind})", clean.prices[p], faulted.prices[p],
+                           FuncFormatter(lambda v, _: f"${v:,.0f}")))
+        elif kind == "VolumeShock":
+            p, w = f.permno, book.params.adv_window
+            panels.append((f"{clean.ticker[p]} {w}-day avg volume (VolumeShock)", clean.adv(w)[p], faulted.adv(w)[p],
+                           FuncFormatter(lambda v, _: f"{v / 1e6:.1f}M" if v >= 1e5 else f"{v:,.0f}")))
+        elif kind == "ReturnOutage":  # VaR only exists from entry, so the window starts there
+            from riskunwind.metrics import historical_var
+            days = window_index(book.state.nav.index, s.day)
+            clean_var = historical_var(daily_state(s.portfolio, clean), clean).reindex(days)
+            panels.append(("Book 1-day VaR (ReturnOutage)", clean_var, book.metrics["var"].reindex(days),
+                           PercentFormatter(1.0, decimals=2)))
+    seen, unique = set(), []
+    for p in panels:  # one panel per title
+        if p[0] not in seen:
+            seen.add(p[0])
+            unique.append(p)
+    if not unique:
+        return None
+    fig = Figure(figsize=(9.6, 2.5))
+    axes = fig.subplots(1, len(unique), squeeze=False)[0]
+    for ax, (label, before, after, yfmt) in zip(axes, unique):
+        days = window_index(before.index, s.day)
+        ax.plot(days, before.reindex(days), color=BEFORE, lw=2, label="clean data")
+        ax.plot(days, after.reindex(days), color=JOINT, lw=2, label="with fault")
+        ax.axvline(s.day, color=MUTED, lw=0.8, ls=(0, (1, 2)))
+        small_axes(ax, yfmt, label)
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left", ncols=2, bbox_to_anchor=(0, -0.14))
+    fig.tight_layout()
+    return to_png(fig)
+
+def outcome_chart(s, book, joint, after_base: pd.Series, after_joint: pd.Series) -> str | None:
+    """Breached numbers on the graded day: before repair, after per-breach repairs, after S3 repairs"""
+    w0 = book.state.weights.loc[s.day]
+    names, sectors = [], []
+    for r in joint:
+        if r.exc.day != s.day:
+            continue
+        if type(r.exc).__name__ == "SingleNameBreach" and r.exc.subject not in names:
+            names.append(r.exc.subject)
+        if type(r.exc).__name__ == "SectorBreach" and r.exc.subject not in sectors:
+            sectors.append(r.exc.subject)
+    groups = []
+    if names:
+        p = [book.permno[n] for n in names]
+        groups.append(("Stock weight", names, [w0[p].abs(), after_base[p].abs(), after_joint[p].abs()],
+                       book.limits.single_name))
+    if sectors:
+        vals = [[abs(w[book.sector == x].sum()) for x in sectors] for w in (w0, after_base, after_joint)]
+        groups.append(("Sector weight", sectors, vals, book.limits.sector))
+    if not groups:
+        return None
+    n = sum(len(g[1]) for g in groups)
+    fig = Figure(figsize=(9.6, 2.6))  # bars kept narrow by the page: see `share` below
+    axes = fig.subplots(1, len(groups), squeeze=False, gridspec_kw={"width_ratios": [len(g[1]) for g in groups]})[0]
+    width = 0.2
+    for ax, (label, subjects, series, limit) in zip(axes, groups):
+        x = np.arange(len(subjects))
+        for k, (vals, color, name) in enumerate(zip(series, (BEFORE, BASE, JOINT),
+                                                    ("before repair", "per-breach repairs", "S3 repairs"))):
+            ax.bar(x + (k - 1) * (width + 0.02), list(vals), width, color=color, label=name)
+        ax.axhline(limit, color=RED, lw=1, ls=(0, (4, 2)))
+        ax.text(-0.5, limit, f" limit {limit:.0%}", color=RED, fontsize=8, va="bottom", ha="left")
+        ax.set_xlim(-0.5, len(subjects) - 0.5)
+        flat_axes(ax, PercentFormatter(1.0, decimals=0))
+        ax.set_xticks(x, subjects, fontsize=8.5)
+        ax.set_title(label, loc="left", fontsize=9, color=INK, fontweight="bold")
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left", ncols=3, bbox_to_anchor=(0, -0.12))
+    fig.tight_layout()
+    share = min(1.0, (1.6 + 2.4 * n) / 9.6)
+    fig.set_size_inches(9.6 * share, 2.6)
+    fig.tight_layout()
+    return f'<img src="{to_png(fig)}" style="width:{share:.0%}" alt="Breached weights before and after repairs">'
+
+def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio], title_text: str) -> str:
+    from riskunwind import scenarios as sc
+    from riskunwind.correlate import weights_after
+    from riskunwind.rules import Book, check
+
+    summary, cards = "", ""
+    passed = {"base": 0, "joint": 0}
+    for s in built:
+        faulted = s.market()
+        book = Book(s.portfolio, faulted, s.limits)
+        base, joint = check(book, joint=False), check(book)
+        g_base, g_joint = sc.grade(s, base), sc.grade(s, joint)
+        passed["base"] += g_base["passed"]
+        passed["joint"] += g_joint["passed"]
+        on_day = lambda rs: [r for r in rs if r.exc.day == s.day]
+        t_base, t_joint = repairs(on_day(base)), repairs(on_day(joint))
+        d_base, d_joint = dollars(t_base, faulted, s.day), dollars(t_joint, faulted, s.day)
+
+        def verdict(g):
+            cls = "pos" if g["passed"] else "neg"
+            return f"<span class={cls}>{'PASS' if g['passed'] else 'FAIL'}</span>"
+        summary += (f"<tr><td><a href='#s{s.number}'>{s.number}. {s.name.replace('_', ' ')}</a></td>"
+                    f"<td>{s.expect_action}</td><td>{verdict(g_base)}</td><td class=n>{len(g_base['traded'])}</td>"
+                    f"<td class=n>${d_base:,.0f}</td><td>{verdict(g_joint)}</td><td class=n>{len(g_joint['traded'])}</td>"
+                    f"<td class=n>${d_joint:,.0f}</td></tr>")
+
+        # trace: every exception on the day, what each approach did with it
+        base_by = {}
+        for r in on_day(base):
+            base_by.setdefault((type(r.exc).__name__, r.exc.subject), []).append(r)
+        rows, seen = "", []
+        for r in on_day(joint):
+            key = (type(r.exc).__name__, r.exc.subject)
+            group = [x for x in on_day(joint) if (type(x.exc).__name__, x.exc.subject) == key]
+            if key in seen:
+                continue
+            seen.append(key)
+            measured = "-" if np.isnan(r.exc.limit) else f"{r.exc.value:.4g} vs {r.exc.limit:.4g}"
+            if key[0] == "DataFault":
+                measured = f"{r.exc.value:.0f} SDs vs {r.exc.limit:.0f}"
+            def cell(rs):
+                return "<br>".join(f"<b>{x.action.value}</b> {trade_text(x.trades, faulted)}"
+                                   f"<div class=why>{x.reason}</div>" for x in rs)
+            cause = next((x.cause for x in group if x.cause is not None), None)
+            cause_text = f"{type(cause).__name__} {cause.subject}" if cause is not None else ""
+            rows += (f"<tr><td>{key[0]}</td><td>{key[1] or '-'}</td><td class=n>{measured}</td>"
+                     f"<td>{cell(base_by.get(key, []))}</td><td>{cell(group)}</td><td>{cause_text}</td></tr>")
+
+        after_base = weights_after(book, s.day, t_base)
+        after_joint = weights_after(book, s.day, t_joint)
+        inj = injection_chart(s, clean, faulted, book)
+        out = outcome_chart(s, book, joint, after_base, after_joint)
+        def fault_text(f):
+            parts = []
+            for k, v in f.items():
+                if k in ("fault", "genuine") or v is None or (isinstance(v, list) and not v):
+                    continue
+                if k == "permno":
+                    k, v = "stock", clean.ticker[v]
+                parts.append(f"{k} {v:.3g}" if isinstance(v, float) else f"{k} {v}")
+            return f"<li><b>{f['fault']}</b> ({'genuine' if f['genuine'] else 'corrupt'}): {', '.join(parts)}</li>"
+        faults = "".join(fault_text(f) for f in s.to_dict()["faults"]) or "<li>None: the book breaches as built</li>"
+        cards += f"""
+<h2 id="s{s.number}">{s.number}. {title(s.name.replace('_', ' '))}</h2>
+<div class="asof">Graded on {day_str(s.day, year=True)} · {s.portfolio.name} book · expected: {s.expect_action}
+(max {s.max_trades} positions traded)</div>
+<div class="steps"><div><h3>1. Inject (S0)</h3><ul>{faults}</ul></div>
+<div><h3>2. Result</h3>Per-breach baseline {verdict(g_base)}: {len(g_base['traded'])} positions, ${d_base:,.0f}<br>
+S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
+{('<br>Missing: ' + ', '.join(g_joint['missing'])) if g_joint['missing'] else ''}</div></div>
+{f'<img src="{inj}" alt="Clean vs faulted data around the graded day">' if inj else ''}
+<h3>3. Detect, then handle (S2, S3)</h3>
+<div class="scroll"><table class="grid"><tr><th>Exception</th><th>Subject</th><th class=n>Measured</th>
+<th>Per-breach baseline</th><th>S3</th><th>Linked to</th></tr>{rows}</table></div>
+{f'<h3>4. Book after the proposed trades</h3>{out}' if out else ''}
+"""
+
+    # whole-period comparison on the clean books
+    book_rows, curves = "", []
+    for kind, pf in books.items():
+        book = Book(pf, clean)
+        base, joint = check(book, joint=False), check(book)
+        daily = {}
+        for label, rs in (("base", base), ("joint", joint)):
+            per_day = pd.Series(0.0, index=book.state.nav.index)
+            for r in rs:
+                if r.action.value == "repair":
+                    per_day[r.exc.day] += dollars(r.trades, clean, r.exc.day)
+            daily[label] = per_day
+        counts = pd.Series([r.action.value for r in joint]).value_counts()
+        b, j = daily["base"].sum(), daily["joint"].sum()
+        book_rows += (f"<tr><td>{kind}</td><td class=n>${b / 1e6:,.1f}M</td><td class=n>${j / 1e6:,.1f}M</td>"
+                      f"<td class=n>{(1 - j / b) if b else 0:.0%}</td>"
+                      + "".join(f"<td class=n>{counts.get(a, 0):,}</td>" for a in ("repair", "net", "covered", "escalate", "freeze"))
+                      + "</tr>")
+        curves.append((kind, daily["base"].cumsum() / 1e6, daily["joint"].cumsum() / 1e6))
+    fig = Figure(figsize=(9.6, 2.6))
+    axes = fig.subplots(1, len(curves), squeeze=False)[0]
+    for ax, (kind, cb, cj) in zip(axes, curves):
+        ax.plot(cb.index, cb, color=BASE, lw=2, label="per-breach")
+        ax.plot(cj.index, cj, color=JOINT, lw=2, label="S3")
+        flat_axes(ax, FuncFormatter(lambda v, _: f"${v:,.0f}M"))
+        ax.xaxis.set_major_locator(mdates.YearLocator())
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+        ax.set_title(f"{kind}: cumulative $ proposed", loc="left", fontsize=9, color=INK, fontweight="bold")
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left", ncols=2, bbox_to_anchor=(0, -0.14))
+    fig.tight_layout()
+
+    n = len(built)
+    return f"""<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title_text}</title>
+<style>{CSS}{SCENARIO_CSS}</style></head>
+<body><main id="top">
+<div class="crumb">Risk unwind · evaluation scenarios</div>
+<h1>{title_text}</h1>
+<div><span class="px">{passed['joint']} / {n}</span><span class="chg">pass with S3</span>
+<span class="chg lim">vs {passed['base']} / {n} per-breach</span></div>
+<div class="asof">A scenario passes when every expected exception is raised on its day and no more than its max positions are traded.</div>
+<nav><a class="on" href="#top">Summary</a><a href="#s1">Scenarios</a><a href="#books">Whole period</a></nav>
+<div class="scroll"><table class="grid"><tr><th>Scenario</th><th>Expected</th><th>Per-breach</th><th class=n>Pos.</th>
+<th class=n>$ traded</th><th>S3</th><th class=n>Pos.</th><th class=n>$ traded</th></tr>{summary}</table></div>
+<div class="foot">Pipeline: S0 injects the fault · S2 monitors raise typed exceptions · S3 nets offsetting breaches,
+repairs stock then sector then VaR (re-measuring after each), caps trades at one day of volume · a bad price freezes the day.
+"Per-breach" handles every exception on its own (check(book, joint=False)).</div>
+{cards}
+<h2 id="books">Whole Period, Clean Books</h2>
+<div class="asof">Every day's proposals summed. Proposals are never applied, so a breach that lasts 30 days is proposed 30 times:
+compare the two columns, not the totals to the book size.</div>
+<div class="scroll"><table class="grid"><tr><th>Book</th><th class=n>Per-breach $</th><th class=n>S3 $</th><th class=n>Less</th>
+<th class=n>Repair</th><th class=n>Net</th><th class=n>Covered</th><th class=n>Escalate</th><th class=n>Freeze</th></tr>{book_rows}</table></div>
+<img src="{to_png(fig)}" alt="Cumulative dollars of trades proposed, per-breach vs S3">
+</main></body></html>
+"""
+
+SCENARIO_CSS = f"""
+h3{{font-size:13px;font-weight:700;margin:14px 0 4px}}
+.steps{{display:grid;grid-template-columns:1fr 1fr;column-gap:40px}}
+@media(max-width:640px){{.steps{{grid-template-columns:1fr}}}}
+.steps ul{{margin:0;padding-left:18px}}
+.grid td{{vertical-align:top;white-space:normal}}
+.why{{color:{MUTED};font-size:11px}}
+a{{color:{INK}}}
+"""

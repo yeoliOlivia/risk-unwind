@@ -20,19 +20,22 @@ from riskunwind.state import DailyState, daily_state
 
 MIN_VAR_DAYS = 20       # NaN if less history
 
+def risk_on(day, weights: pd.Series, market: MarketData, params: Params = Params(), returns=None) -> list[float]:
+    """[VaR, expected shortfall, volatility] on `day` for any weights (ex: the book after a proposed trade)"""
+    if returns is None:
+        returns = market.returns[weights.index].fillna(0.0)
+    past = returns.loc[:day].tail(params.var_window)
+    if len(past) < MIN_VAR_DAYS:
+        return [np.nan] * 3
+    pnl = past @ weights  # what this book would have made each past day
+    cutoff = pnl.quantile(1 - params.var_confidence)
+    # VaR = loss at the cutoff, shortfall = avg loss beyond it
+    return [-cutoff, -pnl[pnl <= cutoff].mean(), pnl.std()]
+
 def historical_risk(state: DailyState, market: MarketData, params: Params = Params()) -> pd.DataFrame:
     """VaR, expected shortfall and volatility, all 1-day and as a fraction of NAV"""
     returns = market.returns[state.weights.columns].fillna(0.0)
-    rows = {}
-    for day, w in state.weights.iterrows():
-        past = returns.loc[:day].tail(params.var_window)
-        if len(past) < MIN_VAR_DAYS:
-            rows[day] = [np.nan] * 3
-            continue
-        pnl = past @ w  # what today's book would have made each past day
-        cutoff = pnl.quantile(1 - params.var_confidence)
-        # VaR = loss at the cutoff, shortfall = avg loss beyond it
-        rows[day] = [-cutoff, -pnl[pnl <= cutoff].mean(), pnl.std()]
+    rows = {day: risk_on(day, w, market, params, returns) for day, w in state.weights.iterrows()}
     return pd.DataFrame.from_dict(rows, orient="index", columns=["var", "expected_shortfall", "volatility"])
 
 def historical_var(state: DailyState, market: MarketData, params: Params = Params()) -> pd.Series:
@@ -51,6 +54,14 @@ def days_to_liquidate(portfolio: Portfolio, state: DailyState, market: MarketDat
     dtl = shares / (params.participation * adv)
     # no price that day (delisted / halted): cannot trade at all
     return dtl.mask(market.stale.loc[state.nav.index, shares.index], np.inf)
+
+def daily_capacity(portfolio: Portfolio, state: DailyState, market: MarketData,
+                   params: Params = Params()) -> pd.DataFrame:
+    """Whole shares of each position tradable per day: participation x ADV, 0 if no price, inf if no ADV yet"""
+    held = portfolio.positions["permno"]
+    adv = market.adv(params.adv_window).loc[state.nav.index, held]
+    room = np.floor(params.participation * adv).fillna(np.inf)
+    return room.mask(market.stale.loc[state.nav.index, held], 0.0)
 
 def cash_buffer(state: DailyState, market: MarketData, params: Params = Params()) -> pd.Series:
     """Long value sellable within 1 day, as a fraction of NAV"""

@@ -56,7 +56,7 @@ def test_detects_every_breach_day(cascade, market):
 def test_repairs_clear_the_limit(cascade, market):
     book = Book(cascade, market)
     shares = cascade.positions.set_index("permno")["shares"]
-    for r in check(book):
+    for r in check(book, joint=False):  # each handler on its own; joint repairs are in test_correlate.py
         prices = market.prices.loc[r.exc.day]
         nav = book.state.nav[r.exc.day]
         new = (shares + r.trades.reindex(shares.index, fill_value=0)) * prices[shares.index] / nav

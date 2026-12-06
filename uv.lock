@@ -1466,6 +1466,9 @@ dependencies = [
 dev = [
     { name = "pytest" },
 ]
+wrds = [
+    { name = "wrds" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1474,8 +1477,9 @@ requires-dist = [
     { name = "pandas" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "wrds" },
+    { name = "wrds", marker = "extra == 'wrds'" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "wrds"]
 
 [[package]]
 name = "scipy"

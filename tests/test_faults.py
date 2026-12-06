@@ -105,7 +105,11 @@ def built(panel, market, entry):
 
 def raised_on_day(s):
     book = Book(s.portfolio, s.market(), s.limits)
-    return book, [r.exc for r in check(book) if r.exc.day == s.day]
+    raised = []
+    for r in check(book):
+        if r.exc.day == s.day and not any(r.exc is e for e in raised):  # a capped repair has 2 responses
+            raised.append(r.exc)
+    return book, raised
 
 def test_all_eight_build(built):
     found, _ = built
@@ -241,13 +245,26 @@ def test_genuine_shocks_are_not_bad_prints(built):
         _, raised = raised_on_day(found[n])
         assert "DataFault" not in {type(e).__name__ for e in raised}
 
-def test_netting_passes_scenario_5_and_changes_nothing_else(built):
+def test_s3_passes_what_the_per_breach_baseline_cannot(built):
     found, _ = built
+    passed = {True: set(), False: set()}
     for n, s in found.items():
         book = Book(s.portfolio, s.market(), s.limits)
-        with_net, without = scenarios.grade(s, check(book)), scenarios.grade(s, check(book, netting=False))
-        if n == 5:
-            assert with_net["passed"] and with_net["traded"] == [] and with_net["actions"] == ["net"]
-            assert not without["passed"]
-        else:
-            assert with_net == without
+        for joint in passed:
+            if scenarios.grade(s, check(book, joint=joint))["passed"]:
+                passed[joint].add(n)
+    assert passed[False] == {1, 2, 3, 6}
+    assert passed[True] == {1, 2, 3, 4, 5, 6, 7}  # 8 needs ModelIntegrityFault
+
+def test_s3_answers_on_the_scenarios(built):
+    found, _ = built
+    by_action = lambda s: scenarios.grade(s, check(Book(s.portfolio, s.market(), s.limits)))
+    assert by_action(found[4])["actions"] == ["covered", "repair"]     # sector covered by the stock trim
+    assert by_action(found[5])["actions"] == ["net"]
+    assert by_action(found[7])["actions"] == ["escalate"]
+    # 6: the trim is capped at one day of capacity, the rest escalates
+    s = found[6]
+    responses = [r for r in check(Book(s.portfolio, s.market(), s.limits)) if r.exc.day == s.day]
+    [repair] = [r for r in responses if r.action.value == "repair"]
+    assert abs(repair.trades.iloc[0]) == int(s.truth["shares_per_day"])
+    assert abs(repair.trades.iloc[0]) < s.truth["shares_to_trim"]

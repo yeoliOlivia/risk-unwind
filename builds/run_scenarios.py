@@ -7,12 +7,16 @@ To run (after build_portfolios.py, same panel):
 1. python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz
 OR other seeds / only some scenarios
 2. python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz --seed 1 --only 1
+OR also write an HTML report (each scenario step by step, per-breach vs S3, whole period on the clean books)
+3. python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz --html
 """
 import argparse
 import warnings
 from pathlib import Path
 import pandas as pd
 from riskunwind import scenarios
+from riskunwind.html_report import scenario_report
+from riskunwind.market import MarketData
 from riskunwind.portfolio import Portfolio
 from riskunwind.rules import Book, check
 
@@ -25,13 +29,15 @@ def main() -> None:
                     help="folder with baseline.csv and cascade.csv")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--only", type=int, nargs="*", default=None, help="scenario numbers (default: all 8)")
+    ap.add_argument("--html", action="store_true", help="write data/reports/scenarios_<panel>.html")
     a = ap.parse_args()
 
     books = {k: Portfolio.from_csv(a.portfolios / f"{k}.csv") for k in ("baseline", "cascade")}
     panel = pd.read_csv(a.panel, parse_dates=["date"])
     warnings.simplefilter("ignore", UserWarning)  # delisted-stock warnings, already in the risk report
+    built = scenarios.build_all(panel, books, a.seed, a.only)
     passed = 0
-    for s in scenarios.build_all(panel, books, a.seed, a.only):
+    for s in built:
         g = scenarios.grade(s, check(Book(s.portfolio, s.market(), s.limits)))
         passed += g["passed"]
         print(f"{'PASS' if g['passed'] else 'FAIL'}  {g['scenario']:26s} {g['day']}  "
@@ -39,6 +45,15 @@ def main() -> None:
               + (f"  missing {', '.join(g['missing'])}" if g["missing"] else ""))
         print(f"      expected: {s.expect_action}")
     print(f"{passed} passed")
+
+    if a.html:
+        tag = a.panel.name.split(".")[0].removeprefix("crsp_")
+        everything = {p.stem: Portfolio.from_csv(p) for p in sorted(a.portfolios.glob("*.csv"))}
+        out = DATA / "reports" / f"scenarios_{tag}.html"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(scenario_report(built, MarketData(panel), everything,
+                                       f"Scenarios on {tag.upper()}, seed {a.seed}"))
+        print(f"wrote {out}")
 
 
 if __name__ == "__main__":

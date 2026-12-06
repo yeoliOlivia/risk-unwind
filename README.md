@@ -45,7 +45,7 @@ All in `src/riskunwind/` unless noted.
 | `exceptions.py` | exception types and the detect / handle / escalate pipeline |
 | `faults.py` | S0 fault injection: price shocks, bad ticks, frozen prices, cut feeds, missing returns, volume droughts |
 | `scenarios.py` | the 8 evaluation scenarios, each a portfolio + faulted panel + the expected answer |
-| `netting.py` | S3 step 1: drops single-name breaches that offset (long and short over in the same sector) |
+| `correlate.py` | S3: nets offsetting breaches, lets a stock trim cover its sector and VaR breaches, caps trades at one day of market capacity |
 | `rules.py` | limit checks; trims stocks and sectors, escalates VaR and liquidity; bad-price check (DataFault) freezes the day |
 | `config.py` | limits, parameters, SIC to sector mapping (limits are placeholders for now) |
 | `builds/` | scripts to run everything |
@@ -63,6 +63,8 @@ All in `src/riskunwind/` unless noted.
 | VaR | 1-day historical, today's weights over up to 250 past days |
 | Days to liquidate | shares / (20% x 20-day average volume) |
 | Netting | a long and a short single-name breach in the same sector net; pair under the limit = no trade, over = trim the bigger leg only |
+| Repair order | stock, then sector, then VaR; each is re-measured after the trades before it and only repaired for what is left |
+| Capacity | a repair trades at most 20% x 20-day average volume per stock per day; the rest is escalated |
 | Bad price | return over 10 SDs of its last 60 days, on under 3x normal volume; any one freezes all trades that day |
 | Faults | applied to the raw panel before `MarketData`; price faults scale `ret` too, so they never look like splits |
 | Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data) |
