@@ -1,5 +1,5 @@
 """
-Builds the 8 scenarios in memory, runs the rules on each and grades the answer
+Builds the 8 scenarios in memory, runs the rules on each (S3, then S3 + S4) and grades the answer
 
 Pass = every expected exception raised on its day, <= max_trades positions traded that day
 
@@ -7,7 +7,7 @@ To run (after build_portfolios.py, same panel):
 1. python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz
 OR other seeds / only some scenarios
 2. python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz --seed 1 --only 1
-OR also write an HTML report (each scenario step by step, per-breach vs S3, whole period on the clean books)
+OR also write an HTML report (each scenario step by step, per-breach vs S3 vs S3 + S4, whole period on the clean books)
 3. python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz --html
 """
 import argparse
@@ -36,15 +36,18 @@ def main() -> None:
     panel = pd.read_csv(a.panel, parse_dates=["date"])
     warnings.simplefilter("ignore", UserWarning)  # delisted-stock warnings, already in the risk report
     built = scenarios.build_all(panel, books, a.seed, a.only)
-    passed = 0
+    passed = solved = 0
     for s in built:
-        g = scenarios.grade(s, check(Book(s.portfolio, s.market(), s.limits)))
+        book = Book(s.portfolio, s.market(), s.limits)
+        g, g4 = scenarios.grade(s, check(book)), scenarios.grade(s, check(book, solver=True))
         passed += g["passed"]
+        solved += g4["passed"]
         print(f"{'PASS' if g['passed'] else 'FAIL'}  {g['scenario']:26s} {g['day']}  "
               f"actions {'/'.join(g['actions']) or '-'}  traded {len(g['traded'])} (max {g['max_trades']})"
-              + (f"  missing {', '.join(g['missing'])}" if g["missing"] else ""))
+              + (f"  missing {', '.join(g['missing'])}" if g["missing"] else "")
+              + f"  | S3 + S4 {'PASS' if g4['passed'] else 'FAIL'} traded {len(g4['traded'])}")
         print(f"      expected: {s.expect_action}")
-    print(f"{passed} passed")
+    print(f"{passed} passed, {solved} with S3 + S4")
 
     if a.html:
         tag = a.panel.name.split(".")[0].removeprefix("crsp_")

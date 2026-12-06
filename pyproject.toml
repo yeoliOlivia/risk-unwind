@@ -7,7 +7,7 @@ name = "riskunwind"
 version = "0.1.0"
 description = "Typed exception handling for portfolio risk management (CPSC 4900)"
 requires-python = ">=3.10"
-dependencies = ["numpy", "pandas", "matplotlib", "wrds"]
+dependencies = ["numpy", "pandas", "matplotlib", "wrds", "scipy"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
