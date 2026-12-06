@@ -1,5 +1,5 @@
 """
-Testing S0 fault injection and the 8 scenarios
+Testing S0 fault injection and the 12 scenarios
 """
 import math
 import pandas as pd
@@ -111,10 +111,10 @@ def raised_on_day(s):
             raised.append(r.exc)
     return book, raised
 
-def test_all_eight_build(built):
+def test_all_twelve_build(built):
     found, _ = built
-    assert sorted(found) == list(range(1, 9))
-    assert len({s.name for s in found.values()}) == 8
+    assert sorted(found) == list(range(1, 13))
+    assert len({s.name for s in found.values()}) == 12
 
 def test_same_seed_same_scenarios(panel, built):
     found, books = built
@@ -254,7 +254,14 @@ def test_s3_passes_what_the_per_breach_baseline_cannot(built):
             if scenarios.grade(s, check(book, joint=joint))["passed"]:
                 passed[joint].add(n)
     assert passed[False] == {1, 2, 3, 6}
-    assert passed[True] == {1, 2, 3, 4, 5, 6, 7}  # 8 needs ModelIntegrityFault
+    assert passed[True] == {1, 2, 3, 4, 5, 6, 7}  # 8 needs ModelIntegrityFault, 9-12 need the solver
+
+def test_solver_passes_the_secondary_scenarios(built):
+    found, _ = built
+    for n in (9, 10, 11, 12):
+        s = found[n]
+        g = scenarios.grade(s, check(Book(s.portfolio, s.market(), s.limits), solver=True))
+        assert g["passed"], (n, g)
 
 def test_s3_answers_on_the_scenarios(built):
     found, _ = built

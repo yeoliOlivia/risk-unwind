@@ -4,6 +4,8 @@ Rule detectors and first handlers
 - handlers: trim a stock or sector back to its limit, VaR and liquidity escalate
 - data check: a held stock's return far outside its own history is a bad print (DataFault)
 - dispatch: any DataFault on a day freezes that day, every repair that day is held, no trades
+- secondary (book level): gross, net, expected shortfall, stress, cash buffer --> escalate for the solver (S4);
+  drawdown --> stop loss: propose cutting gross by a third (TIGHTEN), the lower gross limit is then a breach of its own
 
 Assumptions:
 - Trade at that day's close, selling turns stock into cash, so NAV is unchanged
@@ -15,19 +17,23 @@ Assumptions:
   trade heavily (GFC: 4-34x normal volume on the 5 such days in the books), a bad print does not
 - A freeze covers the whole book for that day, not only the bad stock (weights, NAV and VaR
   all use every price, so one bad price makes every number that day unreliable)
+- Drawdown can't be traded away (the loss already happened), so it shrinks the book instead (de-grossing);
+  over drawdown_escalate it also goes to a person
 
 
 Note: file rules and assumptiosn are edited in conjunction with Claude Opus.
 """
 from __future__ import annotations
+from dataclasses import replace
 from functools import partial
 import numpy as np
 import pandas as pd
 from riskunwind.config import Limits, Params
-from riskunwind.exceptions import (Action, DataFault, LiquidityBreach, Pipeline, Response, SectorBreach,
-                                   SingleNameBreach, VarBreach, escalate)
+from riskunwind.exceptions import (Action, DataFault, DrawdownBreach, GrossBreach, LiquidityBreach, NetBreach,
+                                   Pipeline, ReserveBreach, Response, SectorBreach, ShortfallBreach,
+                                   SingleNameBreach, StressBreach, VarBreach, escalate)
 from riskunwind.market import MarketData
-from riskunwind.metrics import daily_capacity, daily_metrics, days_to_liquidate
+from riskunwind.metrics import daily_capacity, daily_metrics, days_to_liquidate, stress_shocks
 from riskunwind.correlate import correlate
 from riskunwind.solver import solve
 from riskunwind.portfolio import Portfolio
@@ -53,8 +59,16 @@ class Book:
         self.shares = pos.set_index("permno")["shares"]
         self.sector = market.sector.reindex(self.state.weights.columns).fillna("Unknown")
 
+        self._stress = {}
+
     def ticker(self, permno) -> str:
         return self.market.ticker[permno]
+
+    def stress(self, day) -> pd.DataFrame:
+        """Stress scenarios x held stocks on `day` (metrics.stress_shocks), kept after the first call"""
+        if day not in self._stress:
+            self._stress[day] = stress_shocks(day, self.shares.index, self.market, self.sector, self.params)
+        return self._stress[day]
 
 def over(table: pd.DataFrame, limit: float) -> list[tuple]:
     """(day, column) pairs where |value| > limit, in day order"""
@@ -91,7 +105,41 @@ def bad_print(book: Book):
     for day, permno in over(z, JUMP_Z):
         yield DataFault(day, abs(z.at[day, permno]), JUMP_Z, book.ticker(permno))
 
-DETECTORS = [bad_print, single_name, sector, var, liquidity]
+# secondary
+
+def gross(book: Book):
+    g, limit = book.metrics["gross"], book.limits.gross
+    for day in g.index[g > limit]:
+        yield GrossBreach(day, g[day], limit)
+
+def net_exposure(book: Book):
+    n, lim = book.metrics["net"], book.limits
+    for day in n.index[(n > lim.net_max) | (n < lim.net_min)]:
+        yield NetBreach(day, n[day], lim.net_max if n[day] > lim.net_max else lim.net_min)
+
+def shortfall(book: Book):
+    es, limit = book.metrics["expected_shortfall"], book.limits.shortfall
+    for day in es.index[es > limit]:
+        yield ShortfallBreach(day, es[day], limit)
+
+def stress(book: Book):
+    limit = book.limits.stress
+    for day, w in book.state.weights.iterrows():
+        losses = -(book.stress(day) @ w[book.shares.index])
+        for name, loss in losses[losses > limit].items():
+            yield StressBreach(day, loss, limit, name)
+
+def drawdown(book: Book):
+    dd, limit = book.metrics["drawdown"], book.limits.drawdown
+    for day in dd.index[dd >= limit]:
+        yield DrawdownBreach(day, dd[day], limit)
+
+def reserve(book: Book):
+    cb, limit = book.metrics["cash_buffer"], book.limits.reserve
+    for day in cb.index[cb < limit]:
+        yield ReserveBreach(day, cb[day], limit)
+
+DETECTORS = [bad_print, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
 
 def to_shares(book: Book, day, cut: pd.Series) -> pd.Series:
     """Weight to remove (signed like the position) -> shares to trade, rounded up"""
@@ -120,13 +168,32 @@ def trim_sector(book: Book, exc: SectorBreach) -> Response:
 def needs_solver(exc) -> Response:
     return escalate(exc, "no single-trade fix, needs the solver")
 
+def degross(book: Book, exc: DrawdownBreach) -> Response:
+    g = book.metrics.at[exc.day, "gross"]
+    cut = g * (1 - book.params.degross)
+    return Response(exc, Action.TIGHTEN, f"drawdown stop: cut gross by {book.params.degross:.0%} to {cut:.0%}",
+                    limits=replace(book.limits, gross=min(cut, book.limits.gross)))
+
+def drawdown_stops(book: Book, responses: list[Response]) -> list[Response]:
+    """After each drawdown stop: the lower gross limit as a GrossBreach for the solver, a person over drawdown_escalate"""
+    out = []
+    for r in responses:
+        out.append(r)
+        if r.action is Action.TIGHTEN and isinstance(r.exc, DrawdownBreach):
+            g = book.metrics.at[r.exc.day, "gross"]
+            out.append(Response(GrossBreach(r.exc.day, g, r.limits.gross, "drawdown stop"), Action.ESCALATE,
+                                "gross over the lowered limit, needs the solver", cause=r.exc))
+            if r.exc.value >= book.limits.drawdown_escalate:
+                out.append(escalate(r.exc, f"drawdown over {book.limits.drawdown_escalate:.0%}, needs a person"))
+    return out
+
 def quarantine(exc: DataFault) -> Response:
     return Response(exc, Action.FREEZE, f"quarantine {exc.subject} price, trade nothing on {exc.day.date()}")
 
 def hold_frozen_days(responses: list[Response]) -> list[Response]:
     """
     Repairs on a day with a DataFault become holds: never trade on bad data
-    netted / covered breaches are held too, their numbers came from the same bad day
+    netted / covered breaches and drawdown stops are held too, their numbers came from the same bad day
     """
     frozen = {}
     for r in responses:
@@ -134,7 +201,7 @@ def hold_frozen_days(responses: list[Response]) -> list[Response]:
             frozen.setdefault(r.exc.day, r.exc.subject)
     out = []
     for r in responses:
-        if r.action in (Action.REPAIR, Action.NET, Action.COVERED) and r.exc.day in frozen:
+        if r.action in (Action.REPAIR, Action.NET, Action.COVERED, Action.TIGHTEN) and r.exc.day in frozen:
             r = Response(r.exc, Action.FREEZE, f"held, bad data on {frozen[r.exc.day]}: {r.reason}")
         out.append(r)
     return out
@@ -146,15 +213,19 @@ def rule_pipeline(book: Book) -> Pipeline:
     p.register(SectorBreach, partial(trim_sector, book))
     p.register(VarBreach, needs_solver)
     p.register(LiquidityBreach, needs_solver)
+    for kind in (GrossBreach, NetBreach, ShortfallBreach, StressBreach, ReserveBreach):
+        p.register(kind, needs_solver)
+    p.register(DrawdownBreach, partial(degross, book))
     return p
 
-def check(book: Book, joint: bool = True, solver: bool = False) -> list[Response]:
+def check(book: Book, joint: bool = True, solver: bool = False, days=None) -> list[Response]:
     """
-    detect -> correlate (S3: net, contain, cap) -> freeze days with bad data -> solver (S4, optional)
+    detect -> correlate (S3: net, contain, cap) -> freeze days with bad data -> drawdown stops -> solver (S4, optional)
     joint=False is the per-breach baseline: every breach handled on its own
+    days: the solver only runs on these days (a scenario is graded on one day, no need to solve 600)
     """
     p = rule_pipeline(book)
     found = p.detect(DETECTORS, book)
     responses = correlate(found, book, p.handle) if joint else [p.handle(e) for e in found]
-    responses = hold_frozen_days(responses)
-    return solve(responses, book) if solver else responses
+    responses = drawdown_stops(book, hold_frozen_days(responses))
+    return solve(responses, book, days) if solver else responses

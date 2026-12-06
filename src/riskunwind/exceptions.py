@@ -49,8 +49,27 @@ class VarBreach(LimitBreach):
 class LiquidityBreach(LimitBreach):
     pass
 
-class ReserveBreach(LimitBreach):
+class SecondaryBreach(LimitBreach):
+    """Book-level measures: solved after the primary limits, shown apart in reports"""
     pass
+
+class GrossBreach(SecondaryBreach):
+    pass
+
+class NetBreach(SecondaryBreach):
+    pass
+
+class ShortfallBreach(SecondaryBreach):
+    pass
+
+class StressBreach(SecondaryBreach):
+    pass # subject = stress scenario (ex: "market -10%")
+
+class DrawdownBreach(SecondaryBreach):
+    pass
+
+class ReserveBreach(SecondaryBreach):
+    pass # a floor: value under the limit
 
 class RegimeChange(RiskException):
     pass

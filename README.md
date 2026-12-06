@@ -2,7 +2,7 @@
 
 Typed exception handling for portfolio risk management (CPSC 4900 senior project). See `proposal.tex` for the full plan.
 
-So far I have the data pull, portfolio state, risk metrics, reports, the exception framework, limit rules, S3 (net, contain, cap) and an S4 LP solver for what S3 escalates.
+So far I have the data pull, portfolio state, risk metrics, reports, the exception framework, limit rules, S3 (net, contain, cap), an S4 LP solver for what S3 escalates, and secondary (book-level) limits: gross, net, expected shortfall, stress tests, drawdown, cash buffer.
 
 ## Setup
 
@@ -23,7 +23,7 @@ You need a WRDS login for real data (it'll prompt you).
 .venv/bin/python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz
 ```
 
-`make_scenarios.py` writes the 8 evaluation scenarios to `data/scenarios/gfc/` (gitignored, the panels are CRSP). Same `--seed` gives the same scenarios. `run_scenarios.py` builds them in memory, runs the rules and prints PASS/FAIL for each, with S3 alone and with S3 + S4.
+`make_scenarios.py` writes the 12 evaluation scenarios (8 from the proposal, 4 for the secondary limits) to `data/scenarios/gfc/` (gitignored, the panels are CRSP). Same `--seed` gives the same scenarios. `run_scenarios.py` builds them in memory, runs the rules and prints PASS/FAIL for each, with S3 alone and with S3 + S4.
 
 Without WRDS, run `builds/make_synthetic.py` to get fake data with the same core columns.
 
@@ -44,9 +44,9 @@ All in `src/riskunwind/` unless noted.
 | `report.py`, `html_report.py` | text and HTML risk reports |
 | `exceptions.py` | exception types and the detect / handle / escalate pipeline |
 | `faults.py` | S0 fault injection: price shocks, bad ticks, frozen prices, cut feeds, missing returns, volume droughts |
-| `scenarios.py` | the 8 evaluation scenarios, each a portfolio + faulted panel + the expected answer |
+| `scenarios.py` | the 12 evaluation scenarios, each a portfolio + faulted panel + the expected answer |
 | `correlate.py` | S3: nets offsetting breaches, lets a stock trim cover its sector and VaR breaches, caps trades at one day of market capacity |
-| `rules.py` | limit checks; trims stocks and sectors, escalates VaR and liquidity; bad-price check (DataFault) freezes the day |
+| `rules.py` | limit checks; trims stocks and sectors, escalates VaR, liquidity and the secondary limits; drawdown stop cuts the gross limit; bad-price check (DataFault) freezes the day |
 | `solver.py` | S4: one LP per day (scipy, HiGHS) on what S3 escalated: VaR, liquidity, repairs over capacity; turn on with `check(book, solver=True)` |
 | `config.py` | limits, parameters, SIC to sector mapping (limits are placeholders for now) |
 | `builds/` | scripts to run everything |
@@ -69,9 +69,14 @@ All in `src/riskunwind/` unless noted.
 | Solver | runs on S3's trades; reduce only (no new positions, no flips), within what is left of capacity; first gets every limit as close as possible, then trades the fewest $ |
 | Solver VaR | VaR isn't linear, so the LP limits CVaR (avg loss past the cutoff) instead; CVaR >= VaR, so a bit more trading than needed |
 | Solver output | one trade list per day, owned by the first breach it helps; others it clears are COVERED, still over = escalate; trades that would push a fine limit over are dropped |
+| Primary / secondary | primary = stock, sector, VaR, liquidity; secondary = gross, net, expected shortfall, stress, drawdown, cash buffer. The solver fixes primary first and never gives any of it back for a secondary limit; reports mark secondary rows |
+| Secondary limits | typical mid net long/short fund: gross <= 150%, net -10% to +60%, shortfall <= 4%, stress loss <= 10%, cash buffer >= 30% (notes in `config.py`) |
+| Stress tests | market -/+10%, each sector's worst and best day, and the worst whole-book day, all from the VaR window |
+| Drawdown | 5% down from the peak = stop: propose cutting gross by a third, the solver trades to it; 10% also goes to a person. A loss can't be traded away, so it shrinks the book |
+| Cash buffer | (free cash + longs sellable in 1 day) / NAV; short proceeds are collateral, not free cash |
 | Bad price | return over 10 SDs of its last 60 days, on under 3x normal volume; any one freezes all trades that day |
 | Faults | applied to the raw panel before `MarketData`; price faults scale `ret` too, so they never look like splits |
-| Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data) |
+| Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data); 9-12 plant a secondary breach with a tighter limit and fail if it is left escalated |
 
 ## Known issue
 

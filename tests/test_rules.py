@@ -4,7 +4,8 @@ Testing the rule detectors and handlers
 import pandas as pd
 import pytest
 from riskunwind.config import Limits
-from riskunwind.exceptions import Action, LiquidityBreach, SectorBreach, SingleNameBreach, VarBreach
+from riskunwind.exceptions import (Action, LiquidityBreach, SecondaryBreach, SectorBreach, SingleNameBreach,
+                                   VarBreach)
 from riskunwind.market import MarketData
 from riskunwind.portfolio import PORTFOLIO_COLS, Portfolio
 from riskunwind.rules import Book, check
@@ -45,7 +46,8 @@ def test_hand_worked_sector_trim():
     assert r.trades.to_dict() == {1: -15, 3: -15}
 
 def test_baseline_is_clean(baseline, market):
-    assert check(Book(baseline, market)) == []
+    # primary limits only: the 2020 crash puts it in drawdown, a secondary breach (test_secondary.py)
+    assert [r for r in check(Book(baseline, market)) if not isinstance(r.exc, SecondaryBreach)] == []
 
 def test_detects_every_breach_day(cascade, market):
     book = Book(cascade, market)
@@ -57,6 +59,8 @@ def test_repairs_clear_the_limit(cascade, market):
     book = Book(cascade, market)
     shares = cascade.positions.set_index("permno")["shares"]
     for r in check(book, joint=False):  # each handler on its own; joint repairs are in test_correlate.py
+        if isinstance(r.exc, SecondaryBreach):
+            continue
         prices = market.prices.loc[r.exc.day]
         nav = book.state.nav[r.exc.day]
         new = (shares + r.trades.reindex(shares.index, fill_value=0)) * prices[shares.index] / nav
@@ -115,5 +119,7 @@ def test_freeze_only_holds_its_own_day(cascade, market):
     victim = int(cascade.positions["permno"].iloc[-1])
     book = Book(cascade, MarketData(inject(make_panel(), [PriceSpike(victim, day, 3.0)])))
     responses = check(book)
-    assert {r.action for r in responses if r.exc.day == day} == {Action.FREEZE}
+    assert {r.action for r in responses if r.exc.day == day} <= {Action.FREEZE, Action.ESCALATE}
+    assert not any(isinstance(r.exc, SingleNameBreach) and r.action is not Action.FREEZE
+                   for r in responses if r.exc.day == day)
     assert any(r.action is Action.REPAIR for r in responses if r.exc.day != day)

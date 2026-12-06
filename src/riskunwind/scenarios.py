@@ -1,5 +1,5 @@
 """
-The 8 evaluation scenarios from the proposal, built from S0 faults
+The 8 evaluation scenarios from the proposal, built from S0 faults, plus 4 for the secondary limits
 
 Each scenario = a portfolio + a faulted panel + the known right answer on one day.
 1. corrupt_feed: a genuine breach plus a bad tick on another long -> trade nothing
@@ -11,6 +11,11 @@ Each scenario = a portfolio + a faulted panel + the known right answer on one da
 7. no_feasible_repair: a breach in a stock nobody trades -> escalate, no trade
 8. model_fault: cascade book with half the VaR return history missing -> fall back on VaR,
    concentration repairs still go ahead
+secondary limits (graded on must_clear: those breaches can't be left escalated, so they need the solver):
+9. gross_breach: gross limit set just under the book's gross -> trades bring it back under
+10. stress_breach: stress limit set just under the book's worst stress loss -> trades bring it back under
+11. drawdown_stop: first day the book is 5% down from its peak -> cut gross by a third, then trade to it
+12. secondary_vs_primary: a single-name breach and a gross breach on one day -> the stock is fixed, gross too
 
 Assumptions:
 - Deterministic: each scenario draws from default_rng([seed, number]), so the same seed
@@ -22,6 +27,10 @@ Assumptions:
 - grade(): passes when every expected exception is raised on the day and no more than
   max_trades positions are traded that day
 - Scenario 4 has no region level: the data is US-only, so the cascade is stock inside sector
+- 9, 10 and 12 plant the breach through the scenario's limits (a fund with a tighter limit), not a fault:
+  realistic limits never break on these books, and a fault big enough to break them would break
+  the single-name limit first
+- grade(): must_clear names also fail if any of their responses that day is still ESCALATE
 
 Note: files rules and assumptions edited with the help of Claude Opus
 """
@@ -31,11 +40,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from dataclasses import replace as with_limits
 from riskunwind.config import Limits, Params
 from riskunwind.exceptions import Action, Response
 from riskunwind.faults import (Fault, PriceShock, PriceSpike, ReturnOutage, VolumeShock, fault_from_dict,
                                inject)
 from riskunwind.market import MarketData
+from riskunwind.metrics import stress_shocks
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import DailyState, daily_state
 
@@ -45,6 +56,7 @@ LIQUID_SHARE = 0.25      # scenario 6: one day of capacity covers this share of 
 RAMP_DAYS = 10           # genuine price shocks build over this many days, so they don't look like bad prints
 SPIKE = 3.0              # scenario 1: bad print, price x3 for one day on a held long
 OUTAGE_DAYS = 150        # scenario 8: days of return history removed (of the 250-day VaR window)
+UNDER = 0.03             # scenarios 9, 10, 12: planted limit this far under the book's number
 
 # Scenario choices and designs were made in consultation with Claude Opus, who helped edit scenario descriptions
 @dataclass
@@ -60,6 +72,7 @@ class Scenario:
     max_trades: int | None          # positions the right answer trades (0 = trade nothing)
     limits: Limits = Limits()
     truth: dict = field(default_factory=dict)  # planted facts: targets, true weights, decoys
+    must_clear: tuple[str, ...] = ()  # exception types that can't be left escalated on `day`
 
     def market(self) -> MarketData:
         return MarketData(self.panel)
@@ -76,6 +89,7 @@ class Scenario:
             "limits": asdict(self.limits),
             "faults": [f.describe() for f in self.faults],
             "truth": self.truth,
+            "must_clear": list(self.must_clear),
         }
 
     @property
@@ -107,6 +121,7 @@ class Scenario:
             max_trades=meta["max_trades"],
             limits=Limits(**meta["limits"]),
             truth=meta["truth"],
+            must_clear=tuple(meta.get("must_clear", ())),
         )
 
 @dataclass
@@ -291,8 +306,61 @@ def model_fault(setup: Setup, day=None, outage_days=OUTAGE_DAYS) -> Scenario:
                     max_trades=1, limits=setup.limits,
                     truth={**base.truth, "missing_return_days": int(i - setup.market.dates.get_loc(start) + 1)})
 
+# secondary
+
+def gross_breach(setup: Setup, day=None, under=UNDER) -> Scenario:
+    state = setup.state("baseline")
+    day = pick_day(setup, state, day)
+    gross = float(state.weights.loc[day].abs().sum())
+    limits = with_limits(setup.limits, gross=round(gross - under, 4))
+    return Scenario(9, "gross_breach", setup.books["baseline"], setup.panel.copy(), [], day,
+                    expect_raised=("GrossBreach",),
+                    expect_action=f"gross {gross:.1%} over a {limits.gross:.1%} limit: trade it back under",
+                    max_trades=None, limits=limits, truth={"gross": gross}, must_clear=("GrossBreach",))
+
+def stress_breach(setup: Setup, day=None, under=UNDER) -> Scenario:
+    state = setup.state("baseline")
+    day = pick_day(setup, state, day)
+    w = state.weights.loc[day]
+    losses = -(stress_shocks(day, w.index, setup.market, setup.market.sector, setup.params) @ w)
+    worst = losses.idxmax()
+    limits = with_limits(setup.limits, stress=round(float(losses[worst]) - under / 3, 4))
+    return Scenario(10, "stress_breach", setup.books["baseline"], setup.panel.copy(), [], day,
+                    expect_raised=("StressBreach",),
+                    expect_action=f"'{worst}' loses {losses[worst]:.1%}, limit {limits.stress:.1%}: trade it back under",
+                    max_trades=None, limits=limits, truth={"scenario": worst, "loss": float(losses[worst])},
+                    must_clear=("StressBreach",))
+
+def drawdown_stop(setup: Setup, day=None) -> Scenario:
+    state = setup.state("baseline")
+    dd = 1 - state.nav / state.nav.cummax()
+    hit = dd.index[dd >= setup.limits.drawdown]
+    if day is None and not len(hit):
+        raise ValueError(f"baseline is never {setup.limits.drawdown:.0%} down")
+    day = hit[0] if day is None else pick_day(setup, state, day)
+    gross = float(state.weights.loc[day].abs().sum())
+    return Scenario(11, "drawdown_stop", setup.books["baseline"], setup.panel.copy(), [], day,
+                    expect_raised=("DrawdownBreach", "GrossBreach"),
+                    expect_action=f"{dd[day]:.1%} down: cut gross by {setup.params.degross:.0%} "
+                                  f"(from {gross:.0%}) and trade to it",
+                    max_trades=None, limits=setup.limits, truth={"drawdown": float(dd[day]), "gross": gross},
+                    must_clear=("GrossBreach",))
+
+def secondary_vs_primary(setup: Setup, day=None, target=TARGET_WEIGHT, under=UNDER) -> Scenario:
+    base = single_breach(setup, day, target)
+    prices = MarketData(base.panel).prices.loc[base.day, base.portfolio.positions["permno"]]
+    values = base.portfolio.positions.set_index("permno")["shares"] * prices
+    gross = float(values.abs().sum() / (base.portfolio.cash + values.sum()))
+    limits = with_limits(setup.limits, gross=round(gross - under, 4))
+    return Scenario(12, "secondary_vs_primary", base.portfolio, base.panel, base.faults, base.day,
+                    expect_raised=("SingleNameBreach", "GrossBreach"),
+                    expect_action=f"{base.expect_action}, and bring gross {gross:.1%} under {limits.gross:.1%}",
+                    max_trades=None, limits=limits, truth={**base.truth, "gross": gross},
+                    must_clear=("SingleNameBreach", "GrossBreach"))
+
 SCENARIOS = {1: corrupt_feed, 2: single_breach, 3: two_breaches, 4: cascade,
-             5: offsetting, 6: liquidity_blocks_repair, 7: no_feasible_repair, 8: model_fault}
+             5: offsetting, 6: liquidity_blocks_repair, 7: no_feasible_repair, 8: model_fault,
+             9: gross_breach, 10: stress_breach, 11: drawdown_stop, 12: secondary_vs_primary}
 
 def build(number: int, panel: pd.DataFrame, books: dict[str, Portfolio], seed: int = 0,
           market: MarketData | None = None, limits: Limits = Limits(), params: Params = Params(),
@@ -309,11 +377,13 @@ def grade(s: Scenario, responses: list[Response]) -> dict:
     on_day = [r for r in responses if r.exc.day == s.day]
     raised = sorted(type(r.exc).__name__ for r in on_day)
     missing = list(expect_minus(s.expect_raised, raised))
+    stuck = sorted({name for r in on_day if r.action is Action.ESCALATE
+                    and (name := type(r.exc).__name__) in s.must_clear})
     traded = sorted({int(p) for r in on_day if r.action is Action.REPAIR and r.trades is not None
                      for p, n in r.trades.items() if n != 0})
     ok_trades = s.max_trades is None or len(traded) <= s.max_trades
-    return {"scenario": s.dirname, "day": s.day.date().isoformat(), "passed": not missing and ok_trades,
-            "missing": missing, "raised": raised, "traded": traded, "max_trades": s.max_trades,
+    return {"scenario": s.dirname, "day": s.day.date().isoformat(), "passed": not missing and not stuck and ok_trades,
+            "missing": missing, "stuck": stuck, "raised": raised, "traded": traded, "max_trades": s.max_trades,
             "actions": sorted({r.action.value for r in on_day})}
 
 def expect_minus(expected, raised):
