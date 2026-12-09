@@ -313,7 +313,7 @@ def outcome_chart(s, book, joint, after_base: pd.Series, after_joint: pd.Series)
     fig.tight_layout()
     return f'<img src="{to_png(fig)}" style="width:{share:.0%}" alt="Breached weights before and after repairs">'
 
-def poster_excerpt(rows: str, results: str, date: str) -> str:
+def poster_excerpt(rows: str, results: str, date: str, charts: str = "") -> str:
     """A compact, data-derived excerpt for a poster or printed report."""
     rows = re.sub(r"(?<![\w.])(0\.\d+) vs limit (0\.\d+)",
                   lambda m: f"{float(m[1]):.1%} vs limit {float(m[2]):.1%}", rows)
@@ -322,9 +322,9 @@ def poster_excerpt(rows: str, results: str, date: str) -> str:
 <p class="example-date">Cascade scenario, {date}</p>
 <table class="grid"><thead><tr><th>Breach</th><th>Measured / limit</th><th>S3 proposed response</th></tr></thead>
 <tbody>{rows}</tbody></table>
-<h3>Proposed trades</h3>
 <table class="grid"><thead><tr><th>Configuration</th><th>Result</th><th class="n">Positions</th><th class="n">Proposed dollars</th></tr></thead>
 <tbody>{results}</tbody></table>
+{f'<div class="example-charts">{charts}</div>' if charts else ''}
 <p class="example-note">The stock repair also clears the sector breach, avoiding a separate sector repair. Trade proposals require human approval.</p>
 </section>"""
 
@@ -417,8 +417,9 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
                 label = {"SingleNameBreach": "Stock", "SectorBreach": "Sector"}.get(key[0], key[0])
                 excerpt_rows += (f"<tr><td>{label}: {exc.subject}</td><td>{exc.value:.1%} / {exc.limit:.1%}</td>"
                                  f"<td>{cell(group)}</td></tr>")
-            poster = poster_excerpt(excerpt_rows, result_rows, day_str(s.day, year=True))
+            poster = poster_excerpt(excerpt_rows, result_rows, day_str(s.day, year=True), out or "")
         cards += f"""
+<section class="{'scenario-cascade' if s.number == 4 else 'scenario'}">
 <h2 id="s{s.number}">{s.number}. {title(s.name.replace('_', ' '))}</h2>
 <div class="asof">Graded on {day_str(s.day, year=True)} ; {s.portfolio.name} book ; expected: {s.expect_action}
 (max {s.max_trades} positions traded)</div>
@@ -431,6 +432,7 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
 <div class="scroll"><table class="grid"><tr><th>Exception</th><th>Subject</th><th class=n>Measured</th>
 <th>Per-breach baseline</th><th>S3</th><th>S3 + S4</th><th>Linked to</th></tr>{rows}</table></div>
 {f'<h3>4. Book after the proposed trades</h3>{out}' if out else ''}
+</section>
 """
 
     # whole-period comparison on the clean books
@@ -513,27 +515,32 @@ h3{{font-size:13px;font-weight:700;margin:14px 0 4px}}
 a{{color:{INK}}}
 """
 
-# Report styling shared by the complete report and the compact poster excerpt.
+# Restrained report styling, with semantic pass/fail colors.
 SCENARIO_CSS += """
-main{max-width:1180px;padding:32px 28px 48px}
-h1,h2,h3{color:#12366a}
-h2{border-top:2px solid #12366a;padding-top:12px;margin-top:36px}
-.grid th{background:#12366a;color:white;font-size:12px;font-weight:600;text-transform:none;padding:9px 10px}
-.grid td{padding:10px;line-height:1.45}
-.grid td+td,.grid th+th{padding-left:10px}
-.pos,.neg{color:inherit;font-weight:700}
-.why{font-size:12px;margin-top:3px}
+main{max-width:1180px;padding:24px 24px 40px}
+h1,h2,h3{color:#20242a}
+h2{border-top:1px solid #cdd3dd;padding-top:10px;margin-top:26px}
+.grid th{background:#f4f5f7;color:#4c5562;font-size:11px;font-weight:600;text-transform:none;padding:6px 8px}
+.grid td{padding:6px 8px;line-height:1.35}
+.grid td+td,.grid th+th{padding-left:8px}
+.pos{color:#008a3c;font-weight:700}.neg{color:#c92537;font-weight:700}
+.why{font-size:11px;margin-top:2px}
 .sec{border:0;padding:0;font-style:italic}
-.overview{max-width:520px;margin:16px 0}
-.steps{column-gap:28px}
-.poster-example{max-width:760px;margin:28px 0 36px;border:1px solid #cdd3dd;padding:22px;background:#fff}
-.poster-example h2{border:0;padding:0;margin:0 0 4px;font-size:25px}
-.poster-example h3{font-size:17px;margin:18px 0 8px}
-.poster-example .grid{table-layout:fixed;font-size:16px}
-.poster-example .grid th{font-size:14px}
-.poster-example .grid td{overflow-wrap:anywhere}
-.poster-example .why{font-size:14px}
-.example-date{margin:0 0 16px;color:#555;font-size:14px}
-.example-note{font-size:14px;margin:16px 0 0;color:#444}
-@media(max-width:640px){main{padding:18px 12px}.poster-example{padding:14px}.poster-example .grid{font-size:13px}.poster-example .why{font-size:12px}}
+.overview{max-width:520px;margin:12px 0}
+.steps{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);column-gap:24px}
+.steps>div{min-width:0}
+.poster-example{max-width:860px;margin:22px 0 28px;padding:0;background:#fff}
+.poster-example h2{border:0;padding:0;margin:0 0 3px;font-size:19px}
+.poster-example .grid{font-size:13px;margin:10px 0;table-layout:auto}
+.poster-example .grid th{font-size:11px}
+.poster-example .grid td{padding:6px 8px}
+.poster-example .why{font-size:12px}
+.example-date{margin:0 0 10px;color:#555;font-size:12px}
+.example-note{font-size:11px;margin:8px 0 0;color:#555}
+.example-charts{display:flex;gap:10px;margin:14px 0 4px;align-items:flex-start}
+.example-charts img{width:100%!important;min-width:0;object-fit:contain}
+@media(max-width:640px){main{padding:14px 12px}.steps{grid-template-columns:1fr}.poster-example .grid{font-size:12px}}
 """
+
+
+SCENARIO_CSS += '\n/* Compact the full cascade scenario, including the #s4 screenshot target. */\n.scenario-cascade h2{margin:18px 0 6px;padding-top:8px;font-size:19px}\n.scenario-cascade .asof{margin:0 0 8px;font-size:11px}\n.scenario-cascade h3{font-size:12px;margin:8px 0 4px}\n.scenario-cascade .steps{grid-template-columns:1fr 1.7fr;gap:16px}\n.scenario-cascade .grid{font-size:11px}\n.scenario-cascade .grid td,.scenario-cascade .grid th{padding:4px 6px;line-height:1.25}\n.scenario-cascade .grid th{font-size:10px}\n.scenario-cascade .why{font-size:10px;line-height:1.2}\n.scenario-cascade>img{width:58%;max-width:520px;max-height:175px;height:auto;object-fit:contain;object-position:left top;margin:4px 0 0}\n.scenario-cascade .scroll{margin-bottom:4px}\n'
