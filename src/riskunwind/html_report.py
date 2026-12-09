@@ -9,6 +9,7 @@ Charts are matplotlib PNGs embedded in the page (no extra files)
 from __future__ import annotations
 import base64
 import io
+import re
 import matplotlib.dates as mdates
 import numpy as np
 import pandas as pd
@@ -151,10 +152,10 @@ def html_report(portfolio: Portfolio, market: MarketData,
 <title>{name} Risk</title>
 <style>{CSS}</style></head>
 <body><main id="top">
-<div class="crumb">Long/short equity · ${portfolio.capital / 1e6:,.0f}M · {len(portfolio.positions)} positions</div>
+<div class="crumb">Long/short equity ; ${portfolio.capital / 1e6:,.0f}M ; {len(portfolio.positions)} positions</div>
 <h1>{name}</h1>
 <div><span class="px">${nav1:,.0f}</span><span class="chg {up}">{nav1 - nav0:+,.0f} ({nav1 / nav0 - 1:+.2%})</span></div>
-<div class="asof">NAV as of {day_str(m.index[-1], year=True)} · since entry {day_str(m.index[0], year=True)}</div>
+<div class="asof">NAV as of {day_str(m.index[-1], year=True)} ; since entry {day_str(m.index[0], year=True)}</div>
 <nav><a class="on" href="#top">Summary</a><a href="#limits">Limits</a><a href="#breaches">Breaches</a><a href="#daily">Daily</a></nav>
 <img src="{nav_chart(m)}" alt="NAV since entry">
 <h2>Key Risk Statistics</h2>
@@ -203,7 +204,7 @@ tr.more{{display:none}} body.all tr.more{{display:table-row}}
 
 # scenario report: how each scenario goes through the pipeline, per-breach baseline vs S3 vs S3 + S4
 
-BEFORE, BASE, JOINT = "#9aa3ab", "#f47230", "#257de0"   # gray / orange / blue
+BEFORE, BASE, JOINT = "#a5aab1", "#7c8ca8", "#12366a"   # gray / orange / blue
 WINDOW = (40, 10)   # trading days shown before / after the graded day
 
 def repairs(responses) -> pd.Series:
@@ -312,6 +313,22 @@ def outcome_chart(s, book, joint, after_base: pd.Series, after_joint: pd.Series)
     fig.tight_layout()
     return f'<img src="{to_png(fig)}" style="width:{share:.0%}" alt="Breached weights before and after repairs">'
 
+def poster_excerpt(rows: str, results: str, date: str) -> str:
+    """A compact, data-derived excerpt for a poster or printed report."""
+    rows = re.sub(r"(?<![\w.])(0\.\d+) vs limit (0\.\d+)",
+                  lambda m: f"{float(m[1]):.1%} vs limit {float(m[2]):.1%}", rows)
+    return f"""<section class="poster-example" id="cascade-poster">
+<h2>One repair addresses two breaches</h2>
+<p class="example-date">Cascade scenario, {date}</p>
+<table class="grid"><thead><tr><th>Breach</th><th>Measured / limit</th><th>S3 proposed response</th></tr></thead>
+<tbody>{rows}</tbody></table>
+<h3>Proposed trades</h3>
+<table class="grid"><thead><tr><th>Configuration</th><th>Result</th><th class="n">Positions</th><th class="n">Proposed dollars</th></tr></thead>
+<tbody>{results}</tbody></table>
+<p class="example-note">The stock repair also clears the sector breach, avoiding a separate sector repair. Trade proposals require human approval.</p>
+</section>"""
+
+
 def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio], title_text: str) -> str:
     from riskunwind import scenarios as sc
     from riskunwind.correlate import weights_after
@@ -323,6 +340,7 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
     tag = " <span class=sec>secondary</span>"
 
     summary, cards = "", ""
+    poster = ""
     passed = {"base": 0, "joint": 0, "solved": 0}
     for s in built:
         faulted = s.market()
@@ -387,14 +405,25 @@ def scenario_report(built: list, clean: MarketData, books: dict[str, Portfolio],
                 parts.append(f"{k} {v:.3g}" if isinstance(v, float) else f"{k} {v}")
             return f"<li><b>{f['fault']}</b> ({'genuine' if f['genuine'] else 'corrupt'}): {', '.join(parts)}</li>"
         faults = "".join(fault_text(f) for f in s.to_dict()["faults"]) or "<li>None: the book breaches as built</li>"
+        result_rows = "".join(
+            f"<tr><td>{label}</td><td>{verdict(g)}</td><td class=n>{len(g['traded'])}</td><td class=n>${amount:,.0f}</td></tr>"
+            for label, g, amount in (("Per-breach baseline", g_base, d_base),
+                                      ("S3", g_joint, d_joint), ("S3 + S4", g_solved, d_solved)))
+        if s.number == 4:
+            excerpt_rows = ""
+            for key in seen:
+                group = [r for r in on_day(joint) if (type(r.exc).__name__, r.exc.subject) == key]
+                exc = group[0].exc
+                label = {"SingleNameBreach": "Stock", "SectorBreach": "Sector"}.get(key[0], key[0])
+                excerpt_rows += (f"<tr><td>{label}: {exc.subject}</td><td>{exc.value:.1%} / {exc.limit:.1%}</td>"
+                                 f"<td>{cell(group)}</td></tr>")
+            poster = poster_excerpt(excerpt_rows, result_rows, day_str(s.day, year=True))
         cards += f"""
 <h2 id="s{s.number}">{s.number}. {title(s.name.replace('_', ' '))}</h2>
-<div class="asof">Graded on {day_str(s.day, year=True)} · {s.portfolio.name} book · expected: {s.expect_action}
+<div class="asof">Graded on {day_str(s.day, year=True)} ; {s.portfolio.name} book ; expected: {s.expect_action}
 (max {s.max_trades} positions traded)</div>
 <div class="steps"><div><h3>1. Inject (S0)</h3><ul>{faults}</ul></div>
-<div><h3>2. Result</h3>Per-breach baseline {verdict(g_base)}: {len(g_base['traded'])} positions, ${d_base:,.0f}<br>
-S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
-<br>S3 + S4 {verdict(g_solved)}: {len(g_solved['traded'])} positions, ${d_solved:,.0f}
+<div><h3>2. Results</h3><table class="grid"><tr><th>Configuration</th><th>Result</th><th class=n>Positions</th><th class=n>Proposed dollars</th></tr>{result_rows}</table>
 {('<br>Missing: ' + ', '.join(g_joint['missing'])) if g_joint['missing'] else ''}
 {('<br>Left escalated by S3: ' + ', '.join(g_joint['stuck'])) if g_joint['stuck'] else ''}</div></div>
 {f'<img src="{inj}" alt="Clean vs faulted data around the graded day">' if inj else ''}
@@ -443,18 +472,21 @@ S3 {verdict(g_joint)}: {len(g_joint['traded'])} positions, ${d_joint:,.0f}
 <title>{title_text}</title>
 <style>{CSS}{SCENARIO_CSS}</style></head>
 <body><main id="top">
-<div class="crumb">Risk unwind · evaluation scenarios</div>
+<div class="crumb">Risk unwind ; evaluation scenarios</div>
 <h1>{title_text}</h1>
-<div><span class="px">{passed['joint']} / {n}</span><span class="chg">pass with S3</span>
-<span class="chg lim">vs {passed['base']} / {n} per-breach · {passed['solved']} / {n} with S3 + S4</span></div>
+<table class="grid overview"><tr><th>Configuration</th><th class=n>Scenarios passed</th></tr>
+<tr><td>Per-breach baseline</td><td class=n>{passed['base']} / {n}</td></tr>
+<tr><td>S3</td><td class=n>{passed['joint']} / {n}</td></tr>
+<tr><td>S3 + S4</td><td class=n>{passed['solved']} / {n}</td></tr></table>
 <div class="asof">A scenario passes when every expected exception is raised on its day and no more than its max positions are traded.</div>
-<nav><a class="on" href="#top">Summary</a><a href="#s1">Scenarios</a><a href="#books">Whole period</a></nav>
+<nav><a class="on" href="#top">Summary</a><a href="#s1">Scenarios</a><a href="#books">Whole period</a><a href="#cascade-poster">Poster excerpt</a></nav>
+{poster}
 <div class="scroll"><table class="grid"><tr><th>Scenario</th><th>Expected</th><th>Per-breach</th><th class=n>Pos.</th>
-<th class=n>$ traded</th><th>S3</th><th class=n>Pos.</th><th class=n>$ traded</th><th>S3 + S4</th><th class=n>Pos.</th>
-<th class=n>$ traded</th></tr>{summary}</table></div>
-<div class="foot">Pipeline: S0 injects the fault · S2 monitors raise typed exceptions · S3 nets offsetting breaches,
-repairs stock then sector then VaR (re-measuring after each), caps trades at one day of volume · a bad price freezes the day
-· S4 runs one LP per day on what S3 escalated (check(book, solver=True)), primary limits first.
+<th class=n>Proposed $</th><th>S3</th><th class=n>Pos.</th><th class=n>Proposed $</th><th>S3 + S4</th><th class=n>Pos.</th>
+<th class=n>Proposed $</th></tr>{summary}</table></div>
+<div class="foot">Pipeline: S0 injects the fault ; S2 monitors raise typed exceptions ; S3 nets offsetting breaches,
+repairs stock then sector then VaR (re-measuring after each), caps trades at one day of volume ; a bad price freezes the day
+; S4 runs one LP per day on what S3 escalated (check(book, solver=True)), primary limits first.
 Rows marked secondary (gross, net, shortfall, stress, drawdown, cash buffer) are book-level limits solved after the primary ones;
 scenarios 9-12 test them and fail when a secondary breach is left escalated.
 "Per-breach" handles every exception on its own (check(book, joint=False)).</div>
@@ -479,4 +511,29 @@ h3{{font-size:13px;font-weight:700;margin:14px 0 4px}}
 .sec{{color:{MUTED};font-size:10px;border:1px solid {MUTED};border-radius:3px;padding:0 3px;margin-left:4px}}
 .secrow td{{color:{MUTED}}}
 a{{color:{INK}}}
+"""
+
+# Report styling shared by the complete report and the compact poster excerpt.
+SCENARIO_CSS += """
+main{max-width:1180px;padding:32px 28px 48px}
+h1,h2,h3{color:#12366a}
+h2{border-top:2px solid #12366a;padding-top:12px;margin-top:36px}
+.grid th{background:#12366a;color:white;font-size:12px;font-weight:600;text-transform:none;padding:9px 10px}
+.grid td{padding:10px;line-height:1.45}
+.grid td+td,.grid th+th{padding-left:10px}
+.pos,.neg{color:inherit;font-weight:700}
+.why{font-size:12px;margin-top:3px}
+.sec{border:0;padding:0;font-style:italic}
+.overview{max-width:520px;margin:16px 0}
+.steps{column-gap:28px}
+.poster-example{max-width:760px;margin:28px 0 36px;border:1px solid #cdd3dd;padding:22px;background:#fff}
+.poster-example h2{border:0;padding:0;margin:0 0 4px;font-size:25px}
+.poster-example h3{font-size:17px;margin:18px 0 8px}
+.poster-example .grid{table-layout:fixed;font-size:16px}
+.poster-example .grid th{font-size:14px}
+.poster-example .grid td{overflow-wrap:anywhere}
+.poster-example .why{font-size:14px}
+.example-date{margin:0 0 16px;color:#555;font-size:14px}
+.example-note{font-size:14px;margin:16px 0 0;color:#444}
+@media(max-width:640px){main{padding:18px 12px}.poster-example{padding:14px}.poster-example .grid{font-size:13px}.poster-example .why{font-size:12px}}
 """
