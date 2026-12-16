@@ -1,5 +1,7 @@
 """
 Testing the regime detector (HMM)
+
+Note: tests scenarios are ideated and edited in conjunction with Claude Opus 5.5.
 """
 import numpy as np
 import pandas as pd
