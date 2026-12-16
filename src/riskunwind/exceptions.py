@@ -63,13 +63,13 @@ class ShortfallBreach(SecondaryBreach):
     pass
 
 class StressBreach(SecondaryBreach):
-    pass # subject = stress scenario (ex: "market -10%")
+    pass 
 
 class DrawdownBreach(SecondaryBreach):
     pass
 
 class ReserveBreach(SecondaryBreach):
-    pass # a floor: value under the limit
+    pass 
 
 class RegimeChange(RiskException):
     pass
@@ -78,35 +78,33 @@ class DetectorError(RiskException):
     pass
 
 class DataFault(RiskException):
-    """Input data can't be trusted: quarantine it, trade nothing that day"""
-    pass # (ex: a bad price print)
+    pass # Input data can't be trusted so dont trade
+
 
 class ModelIntegrityFault(RiskException):
-    """A risk model's inputs can't be trusted: use a simpler measure, repairs that don't need the model go ahead"""
-    pass # (ex: half the return history behind VaR is missing), subject = the model
+    pass # model inputs failed, use simpler repair measures
 
 class Delisted(RiskException):
-    """A held stock stopped trading for good (bought out or failed): the position is over, nothing to trade"""
     pass # value = last price, subject = ticker
 
 class Action(Enum):
     REPAIR = "repair"       # propose trades
     TIGHTEN = "tighten"     # stricter limits
-    ESCALATE = "escalate"   # hand to a person
-    FREEZE = "freeze"       # bad data: trade nothing that day
-    NET = "net"             # offset by another breach, nothing left to fix
-    COVERED = "covered"     # cleared by another breach's repair, no trade of its own
-    SETTLE = "settle"       # position gone: booked as cash at the last price, a person checks what was received
-    FALLBACK = "fallback"   # model flagged: its number is replaced by a simpler measure
+    ESCALATE = "escalate"
+    FREEZE = "freeze"
+    NET = "net"             # offset nothing left to fix
+    COVERED = "covered"
+    SETTLE = "settle"       # position gone: booked as cash at the last price
+    FALLBACK = "fallback"   # model flagged and numbers replaced by a simpler calc
 
 @dataclass
 class Response:
     exc: RiskException
     action: Action
     reason: str = ""
-    trades: pd.Series | None = None     # permno => shares to trade
+    trades: pd.Series | None = None    
     limits: Limits | None = None
-    cause: RiskException | None = None  # the exception behind this response (S3 causal link)
+    cause: RiskException | None = None  # S3 causal link
 
 Handler = Callable[[RiskException], Response]
 Detector = Callable[..., Iterable[RiskException]]
@@ -119,14 +117,12 @@ class Pipeline:
     handlers: dict[type, Handler] = field(default_factory=dict)
 
     def register(self, exc_type: type, handler: Handler | None = None):
-        """Use directly or as a decorator"""
         def add(h: Handler) -> Handler:
             self.handlers[exc_type] = h
             return h
         return add if handler is None else add(handler)
 
     def handler_for(self, exc: RiskException) -> Handler | None:
-        """Most specific registered handler (SectorBreach before LimitBreach)"""
         for cls in type(exc).__mro__:
             if cls in self.handlers:
                 return self.handlers[cls]

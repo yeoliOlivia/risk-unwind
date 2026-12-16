@@ -1,33 +1,51 @@
 # risk-unwind
 
-Typed exception handling for portfolio risk management (CPSC 4900 senior project). See `proposal.tex` for the full plan.
+Typed exception handling for portfolio risk management (CPSC 4900 senior project, advised by Professor Stephen Slade). 
+See `proposal.tex` for the original plan.
 
-So far I have the data pull, portfolio state, risk metrics, reports, the exception framework, limit rules, a market regime detector (HMM), S3 (net, contain, cap), an S4 LP solver for what S3 escalates, and secondary (book-level) limits: gross, net, expected shortfall, stress tests, drawdown, cash buffer.
+Includes the data pull, portfolio state, risk metrics, reports, the exception framework, limit rules, a market regime detector (HMM), S3 (net, contain, cap), an S4 LP solver for what S3 escalates, and secondary (book-level) limits: gross, net, expected shortfall, stress tests, drawdown, cash buffer.
 
-## Setup
+## Download and install
+
+Needs Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-uv venv && uv pip install -e ".[dev,wrds]"
-.venv/bin/pytest
+git clone https://github.com/yeoliOlivia/risk-unwind.git
+cd risk-unwind
+uv sync --extra dev
+uv run pytest
 ```
 
 ## Running it
 
-You need a WRDS login for real data (it'll prompt you).
+### Without WRDS (synthetic data)
+
+The project currently generates fake data with the same core columns as CRSP. This can be replciated with no login:
 
 ```bash
-.venv/bin/python builds/pull_crsp.py --tag gfc --start 2006-01-03 --end 2009-12-31
-.venv/bin/python builds/build_portfolios.py --panel data/raw/crsp_gfc.csv.gz --entry-date 2007-07-02
-.venv/bin/python builds/risk_report.py --panel data/raw/crsp_gfc.csv.gz
-.venv/bin/python builds/make_scenarios.py --panel data/raw/crsp_gfc.csv.gz
-.venv/bin/python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz
+uv run python builds/make_synthetic.py
+uv run python builds/build_portfolios.py --panel data/raw/crsp_synthetic.csv.gz
+uv run python builds/risk_report.py --panel data/raw/crsp_synthetic.csv.gz
+uv run python builds/run_scenarios.py --panel data/raw/crsp_synthetic.csv.gz
 ```
 
-`make_scenarios.py` writes the 12 evaluation scenarios (8 from the proposal, 4 for the secondary limits) to `data/scenarios/gfc/` (gitignored, the panels are CRSP). Same `--seed` gives the same scenarios. `run_scenarios.py` builds them in memory, runs the rules and prints PASS/FAIL for each, with S3 alone and with S3 + S4.
+### With WRDS (CRSP 2006-2009, as in the paper)
 
-Without WRDS, run `builds/make_synthetic.py` to get fake data with the same core columns.
+The paper thesis eventually uses a WRDS login with CRSP access to work on real data. These steps require login and verification with WRDS.
 
-CRSP data is licensed, so don't commit anything in `data/raw/` or `data/portfolios/` (both are gitignored).
+```bash
+uv run python builds/pull_crsp.py --tag gfc --start 2006-01-03 --end 2009-12-31
+uv run python builds/build_portfolios.py --panel data/raw/crsp_gfc.csv.gz --entry-date 2007-07-02
+uv run python builds/risk_report.py --panel data/raw/crsp_gfc.csv.gz
+uv run python builds/make_scenarios.py --panel data/raw/crsp_gfc.csv.gz
+uv run python builds/run_scenarios.py --panel data/raw/crsp_gfc.csv.gz
+```
+
+For other commands that are useful to know: 
+
+`make_scenarios.py` writes the 12 evaluation scenarios (8 from the proposal, 4 for the secondary limits) to `data/scenarios/gfc/` (gitignored, the panels are CRSP). Same `--seed` gives the same scenarios. `run_scenarios.py` builds them in memory, runs the rules and prints PASS/FAIL for each, with S3 alone and with S3 + S4. Add `--html` to also write `data/reports/scenarios_<panel>.html`, which includes the per-breach baseline.
+
+CRSP data is licensed, so data from `data/raw/` or `data/portfolios/` are gitignored.
 
 ## Files
 
@@ -49,7 +67,7 @@ All in `src/riskunwind/` unless noted.
 | `hmm.py` | regime detector: 3-state hidden Markov model of the market (calm, volatile, dangerous), own Baum-Welch fit, state each day from past data only |
 | `rules.py` | limit checks; trims stocks and sectors, escalates VaR, liquidity and the secondary limits; drawdown stop cuts the gross limit; bad-price check (DataFault) freezes the day; missing-return check (ModelIntegrityFault) falls back on VaR |
 | `solver.py` | S4: one LP per day (scipy, HiGHS) on what S3 escalated: VaR, liquidity, repairs over capacity; turn on with `check(book, solver=True)` |
-| `config.py` | limits, parameters, SIC to sector mapping (limits are placeholders for now) |
+| `config.py` | limits, parameters, SIC to sector mapping |
 | `builds/` | scripts to run everything |
 
 ## Assumptions
@@ -82,6 +100,8 @@ All in `src/riskunwind/` unless noted.
 | Bad price | return over 10 SDs of its last 60 days, on under 3x normal volume; any one freezes all trades that day |
 | Faults | applied to the raw panel before `MarketData`; price faults scale `ret` too, so they never look like splits |
 | Scenarios | seeded (`seed`, scenario number); planted breaches land at 7% on the graded day; no region level in the cascade (US-only data); 9-12 plant a secondary breach with a tighter limit and fail if it is left escalated |
+
+Note: Assumptions and the description of the assumptions above are edited and ideated in conjunction with Claude.
 
 ## Known limits
 

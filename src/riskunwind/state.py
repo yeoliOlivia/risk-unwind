@@ -5,11 +5,9 @@ Creates the state of a portfolio
 
 Assumptions:
 - Same as Portfolio: fixed shares, flat cash
-- Split-adjusted prices from MarketData; shares are on the entry-day basis
+- Split-adjusted prices from MarketData
 - Stocks with no price are held at their last price (warned, not an error)
-- Gone stocks (market.gone: no price for GONE_DAYS in a row) are settled: the position becomes cash at
-  its last price, so NAV does not move, the weight is 0 and there is nothing left to trade or to breach
-- If a gone stock trades again (a long halt), the position is back from that day
+- Gone stocks (market.gone: no price for GONE_DAYS in a row) are settled- the position becomes cash 
 """
 from __future__ import annotations
 import warnings

@@ -12,7 +12,6 @@ from riskunwind.metrics import daily_metrics, days_to_liquidate
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import daily_state
 
-# metric col, label, Limits field
 LIMITED = [
     ("max_name", "Max stock weight", "single_name"),
     ("max_sector", "Max sector weight", "sector"),
@@ -48,7 +47,7 @@ def text_report(portfolio: Portfolio, market: MarketData,
     state = daily_state(portfolio, market)
     dtl = days_to_liquidate(portfolio, state, market, params)
 
-    # which stock / sector drives the number on a given day
+    # stock / sector drives the number
     def who(col: str, day) -> str:
         if col == "max_name":
             return market.ticker[state.weights.loc[day].abs().idxmax()]

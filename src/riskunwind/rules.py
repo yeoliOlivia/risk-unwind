@@ -32,7 +32,8 @@ Assumptions:
   over drawdown_escalate it also goes to a person
 
 
-Note: file rules and assumptiosn are edited in conjunction with Claude Opus.
+Note: file rules and assumptions descriptions above are edited in conjunction with Claude Opus 5.5. 
+Claude was used to consult and check that the rules and detection handling ideology and methods were robust.
 """
 from __future__ import annotations
 from dataclasses import replace
@@ -52,15 +53,13 @@ from riskunwind.solver import solve
 from riskunwind.portfolio import Portfolio
 from riskunwind.state import daily_state
 
-JUMP_Z = 10.0       # a 1-day return this many SDs out is a bad print, not a move
-JUMP_WINDOW = 60    # days of history for that SD
-JUMP_MIN_DAYS = 20  # no check with less history
-VOLUME_CONFIRMS = 3.0  # a jump on this many x normal volume is real news, not a bad print
-REGIME_TIGHTEN = {"volatile": 0.85, "dangerous": 0.70}  # VaR, shortfall, stress and gross limits x this
-MODEL_MISSING = 0.10   # share of the VaR window's returns missing before the model is flagged
-
+JUMP_Z = 10.0       # a 1-day ret of this many SDs = a bad print
+JUMP_WINDOW = 60    # days of history: SD
+JUMP_MIN_DAYS = 20 
+VOLUME_CONFIRMS = 3.0  # jump on this many x normal volume = real news, not bad print
+REGIME_TIGHTEN = {"volatile": 0.85, "dangerous": 0.70}  # VaR, shortfall, stress and gross limits factors
+MODEL_MISSING = 0.10   # share of the VaR window's returns missing to flag
 class Book:
-    """Portfolio plus everything the rules need, computed once"""
     def __init__(self, portfolio: Portfolio, market: MarketData,
                  limits: Limits = Limits(), params: Params = Params()):
         self.portfolio, self.market, self.limits, self.params = portfolio, market, limits, params
@@ -75,7 +74,7 @@ class Book:
         self.sector = market.sector.reindex(self.state.weights.columns).fillna("Unknown")
 
         self._stress = {}
-        # model fault days: VaR and shortfall there come from the days that have returns
+        # fill missing VaR and shortfall from history
         gone = missing_returns(self.shares.index, market, self.state.nav.index, params)
         self.model_faults = gone[gone > MODEL_MISSING]
         self.risk = self.metrics[["var", "expected_shortfall"]].copy()
@@ -86,7 +85,7 @@ class Book:
         return self.market.ticker[permno]
 
     def held(self, day) -> pd.Series:
-        """Shares held on `day`: gone positions are 0 (settled as cash)"""
+        """Checks holds and gone positions are 0 (settled as cash)"""
         return self.shares.mask(self.market.gone.loc[day, self.shares.index], 0)
 
     def stress(self, day) -> pd.DataFrame:
@@ -96,7 +95,7 @@ class Book:
         return self._stress[day]
 
 def over(table: pd.DataFrame, limit: float) -> list[tuple]:
-    """(day, column) pairs where |value| > limit, in day order"""
+    """finds pairs > limit, in day order"""
     hits = (table.abs() > limit).stack()
     return list(hits[hits].index)
 
@@ -185,10 +184,10 @@ def reserve(book: Book):
 DETECTORS = [bad_print, model_integrity, delisted, regime, single_name, sector, var, liquidity, gross, net_exposure, shortfall, stress, drawdown, reserve]
 
 def to_shares(book: Book, day, cut: pd.Series) -> pd.Series:
-    """Weight to remove (signed like the position) -> shares to trade, rounded up"""
+    """Weight to remove -> shares to trade"""
     nav = book.state.nav[day]
     prices = book.market.prices.loc[day, cut.index]
-    return (-np.sign(cut) * np.ceil(cut.abs() * nav / prices)).astype(int)
+    return (-np.sign(cut) * np.ceil(cut.abs() * nav / prices)).astype(int) # rounded up
 
 def trim_name(book: Book, exc: SingleNameBreach) -> Response:
     permno = book.permno[exc.subject]
@@ -203,7 +202,7 @@ def trim_sector(book: Book, exc: SectorBreach) -> Response:
     in_sector = w[book.sector == exc.subject]
     net = in_sector.sum()
     side = in_sector[np.sign(in_sector) == np.sign(net)]
-    # exc.value, not |net|: S3 lowers it when a stock trim already did part of the job
+    # S3 lowers it when a stock trim did
     cut = (exc.value - exc.limit) * side / abs(side.sum())
     return Response(exc, Action.REPAIR, f"trim {exc.subject} to {exc.limit:.0%}",
                     trades=to_shares(book, exc.day, cut))
@@ -215,7 +214,7 @@ def settle(book: Book, exc: Delisted) -> Response:
     permno = book.permno[exc.subject]
     cash = book.state.settled.at[exc.day, permno]
     traded = book.market.traded.loc[:exc.day, permno]
-    last = traded[traded].index[-1]  # last real price up to today
+    last = traded[traded].index[-1]
     return Response(exc, Action.SETTLE, f"{exc.subject} last traded {last.date()} at ${exc.value:,.2f}: position booked as "
                                         f"${cash:,.0f} cash, check what was received (cash or the buyer's shares)")
 
@@ -232,7 +231,7 @@ def degross(book: Book, exc: DrawdownBreach) -> Response:
                     limits=replace(book.limits, gross=min(cut, book.limits.gross)))
 
 def drawdown_stops(book: Book, responses: list[Response]) -> list[Response]:
-    """After each drawdown stop: the lower gross limit as a GrossBreach for the solver, a person over drawdown_escalate"""
+    """Points lower gross limit as a GrossBreach for the solver, a person to drawdown_escalate"""
     out = []
     for r in responses:
         out.append(r)
@@ -253,8 +252,7 @@ def fall_back(book: Book, exc: ModelIntegrityFault) -> Response:
 
 def model_fault_days(book: Book, responses: list[Response]) -> list[Response]:
     """
-    VaR / shortfall breaches on a model fault day: re-measured on the fallback after the day's repairs
-    still over --> a person, with the fault as the cause (S3 re-measures with the flagged model)
+    VaR or shortfall breaches on a model fault is re-measured after repairs
     """
     faults = {r.exc.day: r.exc for r in responses if isinstance(r.exc, ModelIntegrityFault)}
     out = []
@@ -281,8 +279,7 @@ def quarantine(exc: DataFault) -> Response:
 
 def hold_frozen_days(responses: list[Response]) -> list[Response]:
     """
-    Repairs on a day with a DataFault become holds: never trade on bad data
-    netted / covered breaches and drawdown stops are held too, their numbers came from the same bad day
+    Repairs to hold frozen days
     """
     frozen = {}
     for r in responses:
@@ -313,8 +310,6 @@ def rule_pipeline(book: Book) -> Pipeline:
 def check(book: Book, joint: bool = True, solver: bool = False, days=None) -> list[Response]:
     """
     detect -> correlate (S3: net, contain, cap) -> freeze days with bad data -> drawdown stops -> solver (S4, optional)
-    joint=False is the per-breach baseline: every breach handled on its own
-    days: the solver only runs on these days (a scenario is graded on one day, no need to solve 600)
     """
     p = rule_pipeline(book)
     found = p.detect(DETECTORS, book)

@@ -19,7 +19,7 @@ PORTFOLIO_COLS = ["permno", "ticker", "shares", "entry_price", "entry_date"]
 @dataclass
 class Portfolio:
     name: str
-    positions: pd.DataFrame # PORTFOLIO_COLS shares < 0 for shorts
+    positions: pd.DataFrame
     capital: float = CAPITAL
 
     @property
@@ -29,7 +29,7 @@ class Portfolio:
 
     @classmethod
     def from_csv(cls, path: str | Path, capital: float = CAPITAL) -> Portfolio:
-        """File name (no .csv) becomes the portfolio name"""
+        """Take in csv data and the file name becomes the portfolio name"""
         path = Path(path)
         df = pd.read_csv(path, parse_dates=["entry_date"])
         missing = [c for c in PORTFOLIO_COLS if c not in df.columns]

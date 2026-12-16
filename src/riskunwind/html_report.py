@@ -1,10 +1,5 @@
 """
 Generates a one-file HTML risk report for one portfolio
-- NAV headline and chart
-- key risk statistics vs limits
-- limit charts, breaches, daily table
-
-Charts are matplotlib PNGs embedded in the page (no extra files)
 """
 from __future__ import annotations
 import base64

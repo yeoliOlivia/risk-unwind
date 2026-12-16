@@ -1,14 +1,12 @@
 """
-S4: one LP per day for what S3 could not fix (VaR, liquidity, repairs over capacity, secondary limits)
-- runs after S3 (correlate) and the freeze, only on days with an escalated limit breach
-- starts from the book after S3's trades, the solver only adds trades on top
+S4: one LP per day for what S3 could not fix 
+- runs only on days with an escalated limit breach
+- starts from the book after S3's trades- only adds trades on top
 
 Working order:
 1. primary limits (stock, sector, VaR, liquidity) as close as possible (sum of excess / limit)
 2. same primary excess, secondary limits (gross, net, shortfall, stress, cash buffer) as close as possible
 3. same excess on both, least $ traded
-- cleared: repair (one trade list per day, the other breaches it clears are COVERED)
-- still over: escalate with what is left
 
 Assumptions:
 - Linear program (scipy linprog, HiGHS), shares are continuous then rounded up, capped at capacity
@@ -21,7 +19,7 @@ Assumptions:
 - After rounding everything is re-measured; a limit that was fine before and is over after --> no trade that day
 - Frozen days (DataFault) are never solved; on a model fault day VaR and shortfall are left to a person
 
-Note: file description and assumptions are edited in conjunction with Claude Opus. 
+Note: file description and assumptions above are edited and ideated in conjunction with Claude Opus 5.5. 
 """
 from __future__ import annotations
 from dataclasses import replace
@@ -140,7 +138,7 @@ def build_lp(book, day, traded: pd.Series, room: pd.Series, limits, need: set):
     sign, w = np.sign(s.values), s.values * v
     cap = np.minimum(np.abs(s.values), room.reindex(permnos).fillna(0).clip(lower=0).values)
     lp = LP()
-    for i in range(n):  # reduce only, within capacity
+    for i in range(n):  # reduce only
         lp.var(-cap[i], 0) if sign[i] > 0 else lp.var(0, cap[i])
     held = np.flatnonzero(sign)
 
@@ -169,7 +167,6 @@ def build_lp(book, day, traded: pd.Series, room: pd.Series, limits, need: set):
     lp.row({i: v[i] for i in held}, limits.net_max - w.sum(), "secondary", limits.net_max)
     lp.row({i: -v[i] for i in held}, w.sum() - limits.net_min, "secondary", limits.net_max)
     for shock in book.stress(day)[permnos].values:
-        # loss = -shock . (w + v x)
         lp.row({i: -shock[i] * v[i] for i in held}, limits.stress + shock @ w, "secondary", limits.stress)
     if "reserve" in need:
         one_day = one_day_value(book, day, permnos).values
@@ -177,7 +174,7 @@ def build_lp(book, day, traded: pd.Series, room: pd.Series, limits, need: set):
         y = {i: lp.var(0, one_day[i]) for i in longs}  # sellable part of each long
         for i, j in y.items():
             lp.row({j: 1, i: -v[i]}, w[i])  # y <= long weight after
-        # free cash after = free now - sum(x v) over longs (x < 0 sells)
+        # free cash after = 
         lp.row({**{i: v[i] for i in longs}, **{j: -1 for j in y.values()}},
                free_cash(book, day, s) - limits.reserve, "secondary", limits.reserve)
     cost = np.zeros(len(lp.bounds))
@@ -243,10 +240,12 @@ def solve(responses: list[Response], book, days=None) -> list[Response]:
 
 def handed(responses, idx, book, new, before, after) -> dict[int, list[Response]]:
     """
-    Response index -> what replaces it
-    - the first breach the trades help owns them (REPAIR), plus an ESCALATE if still over
-    - other breaches cleared --> COVERED, helped --> ESCALATE with the new number, untouched --> as before
-    - already cleared by S3's trades that day (ex: a stock trim also brings gross under) --> COVERED
+    Handles the responses by replacing with:
+    - REPAIR and an ESCALATE if still over
+    - other breaches cleared --> COVERED
+    - helped --> ESCALATE with the new number
+    - untouched --> as before
+    - already cleared by S3 --> COVERED
     """
     out, owner = {}, None
     trades = ", ".join(f"{'sell' if n < 0 else 'buy'} {abs(n)} {book.ticker(p)}" for p, n in new.items())

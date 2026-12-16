@@ -1,26 +1,13 @@
 """
-S3: work out which breaches are real, which share a cause, and which can't be traded
-- runs between detect and handle, replaces "one handler call per breach"
-- one idea used 3 times: apply what we already know, re-measure, drop what disappears
+S3 solver layer
 
 1. net: a long and a short single-name breach in the same sector combine
-   - |pair| <= limit --> both netted (Action.NET), no trade
-   - |pair| > limit --> only the bigger leg is repaired
-2. contain: repair from the inside out (stock --> sector --> whole-book VaR)
-   - after each level's trades, re-measure the next level on the book as it would be
-   - breach gone --> Action.COVERED, the inner repair was the cause (ex: cascade = 1 trim, not 5)
-   - breach smaller --> repaired for what is left only
-3. cap: no trade bigger than one day of market capacity (participation x ADV)
-   - part fits --> trade that part, escalate the rest
-   - nothing fits --> escalate, no trade
-   - the next level is re-measured on the capped trades, so a blocked stock trim does not hide a sector breach
+2. contain: repair stock then sector then whole-book VaR
+3. cap: fit all trades under participation x ADV
 
 Assumptions:
-- Same sector = a hedge for netting, no correlation check; only breaches net with breaches
-- Selling turns stock into cash at that day's close, so NAV does not change
-- Inside-out is the cheapest order here: a stock trim also lowers its sector and VaR, never the reverse
-- Capacity (metrics.daily_capacity) is shared across repairs of the same stock on the same day
-- Every detected exception keeps a response (cause = the exception behind it), detection counts never change
+- Selling turns stock into cash at that day's close -  NAV does not change
+- Inside-out is cheapest order here
 """
 from __future__ import annotations
 from dataclasses import replace
@@ -34,9 +21,9 @@ from riskunwind.metrics import risk_on
 LEVELS = (SingleNameBreach, SectorBreach, VarBreach)  # inside out
 
 # 1. net
-
+# |pair| compared to limit to determine if bigger leg can clear
+# long breach, short breach, or pair weight
 def find_offsets(excs: list[RiskException], book) -> list[tuple]:
-    """(long breach, short breach, pair weight) for opposite single-name breaches, same day and sector"""
     by_group = {}
     for e in excs:
         if isinstance(e, SingleNameBreach):
@@ -65,7 +52,6 @@ def net(excs: list[RiskException], book) -> dict[int, Response]:
     return done
 
 # 2. contain
-
 def weights_after(book, day, traded: pd.Series) -> pd.Series:
     """Weights on `day` if `traded` (permno -> shares) were done at the close"""
     shares = book.held(day).add(traded, fill_value=0)
@@ -83,10 +69,6 @@ def remeasure(exc: RiskException, book, traded: pd.Series) -> float:
 # 3. cap
 
 def cap(response: Response, book, room: pd.Series, liquidity: dict) -> list[Response]:
-    """
-    Fit a repair into what is left of the day's capacity (`room`, updated in place)
-    --> [repair as is] or [smaller repair, escalation for the rest] or [escalation]
-    """
     wanted = response.trades
     fits = (np.sign(wanted) * np.minimum(wanted.abs(), room[wanted.index])).astype(int)
     room[wanted.index] -= fits.abs()
@@ -103,15 +85,14 @@ def cap(response: Response, book, room: pd.Series, liquidity: dict) -> list[Resp
     return [part, rest]
 
 # all three
-
 def correlate(excs: list[RiskException], book, handle: Callable[[RiskException], Response]) -> list[Response]:
-    """Responses for every detected exception, in the order detected"""
+    """Responses for every detected exception, in order detected"""
     netted = net(excs, book)
     liquidity = {(e.day, e.subject): e for e in excs if isinstance(e, LiquidityBreach)}
-    out = {}        # id(exception) -> its responses
-    traded = {}     # day -> shares traded so far by inner levels
-    room = {}       # day -> capacity left
-    causes = {}     # day -> breaches repaired so far
+    out = {}        
+    traded = {}     # day = shares traded so far by inner levels
+    room = {}       
+    causes = {}     # day = breaches repaired so far
     for level in LEVELS:
         new_trades = {}
         for e in excs:
@@ -129,7 +110,7 @@ def correlate(excs: list[RiskException], book, handle: Callable[[RiskException],
                     out[key] = [Response(e, Action.COVERED, f"cleared by the repair of {names}: "
                                                               f"{left:.4g} vs limit {e.limit:.4g}", cause=before[0])]
                     continue
-                e = replace(e, value=left)  # repair only what the inner trades leave
+                e = replace(e, value=left)  # repair leftovers
             response = handle(e)
             if response.action is Action.REPAIR and response.trades is not None:
                 if e.day not in room:
@@ -141,7 +122,7 @@ def correlate(excs: list[RiskException], book, handle: Callable[[RiskException],
             for r in responses:
                 if r.action is Action.REPAIR:
                     new_trades.setdefault(e.day, []).append(r)
-        # this level's trades count for the next level out, not for its own
+        # cannot be done in inner loop
         for day, repairs in new_trades.items():
             total = traded.get(day, pd.Series(dtype=float))
             for r in repairs:

@@ -32,7 +32,8 @@ Assumptions:
   the single-name limit first
 - grade(): must_clear names also fail if any of their responses that day is still ESCALATE
 
-Note: files rules and assumptions edited with the help of Claude Opus
+Note: file rules and assumptions descriptions above are edited in conjunction with Claude Opus 5.5. 
+Claude was used to consult and check that the evaluation methods for this file were robust.
 """
 from __future__ import annotations
 import json
@@ -51,9 +52,9 @@ from riskunwind.portfolio import Portfolio
 from riskunwind.state import DailyState, daily_state
 
 TARGET_WEIGHT = 0.07     # where a planted single-name breach lands (limit 5%)
-DAY_RANGE = (5, 30)      # fault day = this many trading days after entry (random in range)
+DAY_RANGE = (5, 30)      # fault day random in this range
 LIQUID_SHARE = 0.25      # scenario 6: one day of capacity covers this share of the needed trim
-RAMP_DAYS = 10           # genuine price shocks build over this many days, so they don't look like bad prints
+RAMP_DAYS = 10           # genuine price shocks build over this many days
 SPIKE = 3.0              # scenario 1: bad print, price x3 for one day on a held long
 OUTAGE_DAYS = 150        # scenario 8: days of return history removed (of the 250-day VaR window)
 UNDER = 0.03             # scenarios 9, 10, 12: planted limit this far under the book's number
@@ -64,15 +65,15 @@ class Scenario:
     number: int
     name: str
     portfolio: Portfolio
-    panel: pd.DataFrame             # faulted panel
+    panel: pd.DataFrame # faulted panel
     faults: list[Fault]
-    day: pd.Timestamp               # day the answer is graded on
-    expect_raised: tuple[str, ...]  # exception types a correct system raises on `day`
+    day: pd.Timestamp 
+    expect_raised: tuple[str, ...]
     expect_action: str
-    max_trades: int | None          # positions the right answer trades (0 = trade nothing)
+    max_trades: int | None # positions the right answer trades
     limits: Limits = Limits()
-    truth: dict = field(default_factory=dict)  # planted facts: targets, true weights, decoys
-    must_clear: tuple[str, ...] = ()  # exception types that can't be left escalated on `day`
+    truth: dict = field(default_factory=dict)
+    must_clear: tuple[str, ...] = () 
 
     def market(self) -> MarketData:
         return MarketData(self.panel)
@@ -126,7 +127,6 @@ class Scenario:
 
 @dataclass
 class Setup:
-    """What every scenario builder reads: clean data, the books, a seeded rng"""
     panel: pd.DataFrame
     market: MarketData
     books: dict[str, Portfolio]
@@ -146,7 +146,7 @@ class Setup:
 # helpers
 
 def pick_day(setup: Setup, state: DailyState, day=None) -> pd.Timestamp:
-    """`day` if given (moved to a trading day), else a random day in DAY_RANGE after entry"""
+    """`day` if given, else a random day in DAY_RANGE after entry"""
     if day is not None:
         return setup.market.trading_day_on_or_after(day)
     first, last = DAY_RANGE
@@ -365,15 +365,10 @@ SCENARIOS = {1: corrupt_feed, 2: single_breach, 3: two_breaches, 4: cascade,
 def build(number: int, panel: pd.DataFrame, books: dict[str, Portfolio], seed: int = 0,
           market: MarketData | None = None, limits: Limits = Limits(), params: Params = Params(),
           **options) -> Scenario:
-    """
-    One scenario, books needs "baseline" and "cascade"
-    options go to the scenario function (ex: day="2020-02-20", target=0.08, spike=100.0)
-    """
     setup = Setup(panel, market or MarketData(panel), books, np.random.default_rng([seed, number]), limits, params)
     return SCENARIOS[number](setup, **options)
 
 def grade(s: Scenario, responses: list[Response]) -> dict:
-    """Compare the responses on the scenario's day with its expected answer"""
     on_day = [r for r in responses if r.exc.day == s.day]
     raised = sorted(type(r.exc).__name__ for r in on_day)
     missing = list(expect_minus(s.expect_raised, raised))
@@ -387,7 +382,7 @@ def grade(s: Scenario, responses: list[Response]) -> dict:
             "actions": sorted({r.action.value for r in on_day})}
 
 def expect_minus(expected, raised):
-    """Expected names not raised, counting repeats (2 expected SingleNameBreach need 2 raised)"""
+    """Expected names not raised, counting repeats"""
     left = list(raised)
     for name in expected:
         if name in left:

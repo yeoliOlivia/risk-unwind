@@ -11,7 +11,6 @@ from datetime import date, timedelta
 import pandas as pd
 
 COLS = ["date", "permno", "ticker", "siccd", "price", "ret", "volume", "shares_out"]
-# optional: price / cfacpr and volume * cfacshr are comparable across splits
 FACTOR_COLS = ["cfacpr", "cfacshr"]
 
 LEGACY_SQL = """
@@ -23,11 +22,9 @@ where a.date between %(start)s and %(end)s
   and b.shrcd in (10, 11) and b.exchcd in (1, 2, 3) 
   {permno_filter}
 """
-# keeps shrcd  = 10/11 (common stock) and exchcd = 1/2/3 (NYSE, AMEX, NASDAQ)
+# keeps shrcd = 10/11 (common stock) and exchcd = 1/2/3 (NYSE, AMEX, NASDAQ)
 
 # 2024 file pull
-# factor column names confirmed on a live pull (2026-11-28); pull() still checks
-# describe_table first and skips them if absent (MarketData then infers splits)
 V2_FACTOR_COLS = {"dlycumfacpr": "cfacpr", "dlycumfacshr": "cfacshr"}
 V2_SQL = """
 select dlycaldt, permno, ticker, siccd, dlyprc, dlyret, dlyvol, shrout{factor_cols}
@@ -92,11 +89,8 @@ def normalize_v2(raw: pd.DataFrame) -> pd.DataFrame:
     return add_factors(out, raw, V2_FACTOR_COLS)
 
 def run_sql(db, sql: str, params: dict) -> pd.DataFrame:
-    """
-    Opens WRDS connection 
-    """
     conn = db.engine.raw_connection()
-    # wrds needs SQLAlchemy 1.4, pandas 3 takes SQLAlchemy 2.x 
+    # wrds needs SQLAlchemy 1.4, pandas 3 takes SQLAlchemy 2.x - fixed
     try:
         cur = conn.cursor()
         cur.execute(sql, params)

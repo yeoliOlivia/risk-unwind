@@ -1,20 +1,13 @@
 """
-S0 fault injection: 
-break the input data on purpose so the right answer is known
+S0 fault injection
+- Faults run before MarketData
 
-- Each fault takes the raw panel (CRSP columns, 1 row per date x permno) 
-- Returns a changed copy
-- Faults run before MarketData, so a faulted panel goes through the same cleaning (splits, stale prices) as real data
-
-Two kinds:
-- genuine: a real market event the system should act on (price move, volume dries up)
-- corrupt: bad data the system should not trade on (bad tick, frozen price, cut feed, missing returns)
+1. genuine corruptions that require fixes
+2. corruptions with fixes that should not be needed
 
 Assumptions:
-- Price faults scale ret by the same factor as the price, so a fault never looks like a
-  split to MarketData, and dividends already in ret are kept
+- Price faults scale ret by the same factor as the price (fault never looks like split), and dividends already in ret are kept
 - Day ranges are inclusive
-- end=None means to the last day of the panel
 - Faults applied in list order
 - `scenarios.py` picks targets and days with a seeded RNG
 """
@@ -28,10 +21,9 @@ def _ts(day) -> pd.Timestamp | None:
     return None if day is None else pd.Timestamp(day)
 
 def _in_window(dates: pd.Series, start, end) -> pd.Series:
-    """start <= date <= end, end=None means no upper bound"""
     keep = dates >= _ts(start)
     if end is not None:
-        keep &= dates <= _ts(end)
+        keep &= dates <= _ts(end) # end=None means no upper bound
     return keep
 
 def _stock_rows(panel: pd.DataFrame, permno: int) -> pd.DataFrame:
@@ -42,8 +34,7 @@ def _stock_rows(panel: pd.DataFrame, permno: int) -> pd.DataFrame:
 
 def scale_price(panel: pd.DataFrame, permno: int, factor: pd.Series) -> pd.DataFrame:
     """
-    Multiply one stock's price by factor (indexed by date, 1 where missing)
-    ret is changed to match: (1 + ret) * factor today / factor yesterday
+    Multiply one stock's price by factor: (1 + ret) * factor td / factor yd
     """
     out = panel.copy()
     rows = _stock_rows(out, permno)
@@ -61,7 +52,6 @@ class Fault:
         raise NotImplementedError
 
     def describe(self) -> dict:
-        """JSON-ready record of the fault (dates as ISO strings)"""
         out = {"fault": type(self).__name__, "genuine": self.genuine}
         for k, v in asdict(self).items():
             if isinstance(v, pd.Timestamp):
@@ -74,8 +64,8 @@ class Fault:
 @dataclass(frozen=True)
 class PriceShock(Fault):
     """
-    Genuine move: price goes to `factor` x real level on `day` and stays
-    days > 1 spreads it evenly (log terms) over the days ending on `day`, so it doesn't look like a bad print
+    Genuine move: 
+    days > 1 spreads it evenly (log terms) over the days ending on `day`
     """
     genuine: ClassVar[bool] = True
     permno: int
@@ -93,7 +83,7 @@ class PriceShock(Fault):
 
 @dataclass(frozen=True)
 class PriceSpike(Fault):
-    """Bad tick: price is multiplied by `factor` for `days` trading days, then snaps back"""
+    """Bad tick: price is temp multiplied by `factor` for `days` trading days"""
     genuine: ClassVar[bool] = False
     permno: int
     day: pd.Timestamp
@@ -109,8 +99,7 @@ class PriceSpike(Fault):
 @dataclass(frozen=True)
 class FrozenPrice(Fault):
     """
-    Stuck feed: price repeats last value before `start`, ret = 0, volume still prints
-    unlike a cut feed, MarketData does not mark these stale
+    Price repeats last value before `start`
     """
     genuine: ClassVar[bool] = False
     permno: int
@@ -130,7 +119,7 @@ class FrozenPrice(Fault):
 
 @dataclass(frozen=True)
 class FeedOutage(Fault):
-    """Cut feed: price, ret and volume missing. MarketData holds the last price and marks it stale"""
+    """Cut feed: price, ret and volume missing- hold the last price"""
     genuine: ClassVar[bool] = False
     start: pd.Timestamp
     end: pd.Timestamp | None = None
@@ -147,8 +136,7 @@ class FeedOutage(Fault):
 @dataclass(frozen=True)
 class ReturnOutage(Fault):
     """
-    Return history missing, prices fine
-    positions still value correctly, but VaR reads missing ret as 0 and understates risk (model input fault)
+    Return history missing: ret = NaN, price and vol are kept
     """
     genuine: ClassVar[bool] = False
     start: pd.Timestamp
@@ -165,7 +153,7 @@ class ReturnOutage(Fault):
 
 @dataclass(frozen=True)
 class VolumeShock(Fault):
-    """Genuine liquidity drought: volume multiplied by `factor` (0 = nobody trades it)"""
+    """Liquidity drought: volume multiplied by `factor`"""
     genuine: ClassVar[bool] = True
     permno: int
     start: pd.Timestamp
@@ -181,14 +169,12 @@ class VolumeShock(Fault):
 FAULTS = {cls.__name__: cls for cls in (PriceShock, PriceSpike, FrozenPrice, FeedOutage, ReturnOutage, VolumeShock)}
 
 def inject(panel: pd.DataFrame, faults) -> pd.DataFrame:
-    """Apply faults in order to a copy of the panel"""
     out = panel.copy()
     for fault in faults:
         out = fault.apply(out)
     return out
 
 def fault_from_dict(record: dict) -> Fault:
-    """Inverse of Fault.describe()"""
     cls = FAULTS[record["fault"]]
     kwargs = {}
     for f in fields(cls):

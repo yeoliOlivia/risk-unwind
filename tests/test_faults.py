@@ -1,5 +1,7 @@
 """
 Testing S0 fault injection and the 12 scenarios
+
+Note: tests scenarios are ideated and edited in conjunction with Claude Opus 5.5.
 """
 import math
 import pandas as pd

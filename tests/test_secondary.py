@@ -1,5 +1,7 @@
 """
 Testing the secondary limits: gross, net, shortfall, stress, drawdown, cash buffer
+
+Note: tests scenarios are ideated and edited in conjunction with Claude Opus 5.5.
 """
 from dataclasses import replace
 import pandas as pd

@@ -1,14 +1,11 @@
 """
-Creates example long/short portfolios from MarketData (~$10M, 20 longs, 10 shorts)
+Creates example long/short portfolios from MarketData 
+~$10M, 20 longs, 10 shorts
 
-Returns Portfolio:
-- baseline
-- cascade
-- highvol
-
-Each book has: longs = 80% of NAV, shorts = 40% of NAV
-gross = 120% (longs + |shorts|)
-net = 40% (longs - |shorts|)
+Each book has: 
+    longs = 80% of NAV, shorts = 40% of NAV
+    gross = 120% (longs + |shorts|)
+    net = 40% (longs - |shorts|)
 """
 from __future__ import annotations
 import numpy as np
